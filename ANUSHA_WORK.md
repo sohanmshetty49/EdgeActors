@@ -149,3 +149,18 @@ Phase 2 feedback: "ActorSystem uses a fixed pool of 10 threads and each runner b
 - `SupervisionTest`: 18 tests covering restart with fresh state and kept mailbox, the sliding restart budget (using a fake clock), failing `preStart`, STOP with dead letters, explicit subtree stop, budget exhaustion escalating to a parent that restarts the subtree, escalation to a stopping parent, multi-level cascades, the root guardian, 20 simultaneous escalations without deadlock, 50 concurrent actors, actors spawning their own children, failing lifecycle hooks, and policy validation.
 - Migration: 64 tests. Fault injection through `FaultyTransport` drops chosen protocol messages (PREPARED, COMMIT, COMMITTED, QUERY) to drive every abort and recovery path over real sockets. Every migration test checks the invariants with numbered messages: count equals n (no loss), sum equals n(n+1)/2 (no duplication), zero out of order. One test migrates an actor while 3,000 messages keep arriving.
 - Coverage (JaCoCo): supervision classes 95% instructions and 88% branches; `migration` package 98% instructions and 97% branches.
+
+### Rare reordering after a move back (found in Phase 4 testing)
+
+Phase 4 ran 200 randomized migrations per fault mix, as Phase 1 asked, instead of 50. That found a rare bug: about 1 in 100,000 messages arrived out of order (5 of 540,000 in 1,800 runs). Nothing was lost or duplicated, and there were never two live copies.
+
+**Cause.** `send()` decided where the actor lives while holding the actor's lock, then released the lock and only then handed the message to the network. If the actor moved back to this node in that gap, the message still went to the old node, which bounced it back after its DRAINED. By then the newer messages held by the fence had already been delivered, so the older one arrived last. `onForward()` had the same gap.
+
+**Fix.** Both methods now hand the message to the peer's ordered outbox while still holding the actor's lock, the same way `finishCommit` already forwards its buffer. A message routed to the old node is therefore always queued before the COMMITTED reply of a move back, so the old node buffers it and forwards it before DRAINED. The lock order (actor lock, then outbox lock) is the same as in `finishCommit`, so no new deadlock is possible.
+
+| 600 randomized runs per set (delay; lost protocol messages; partitions) | Lost | Duplicates | Out of order | Two live copies |
+|---|---:|---:|---:|---:|
+| Before the fix, 3 sets | 0 | 0 | 5 | 0 |
+| After the fix, 2 sets (different seeds) | 0 | 0 | 0 | 0 |
+
+The gap is only a few instructions wide, so no unit test can force it without a test hook in the protocol; the randomized runs above are the check. All 256 tests pass.

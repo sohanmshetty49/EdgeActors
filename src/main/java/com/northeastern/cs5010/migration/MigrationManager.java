@@ -249,15 +249,16 @@ public final class MigrationManager implements AutoCloseable {
      * here, buffered if it is migrating, forwarded if it lives elsewhere.
      */
     public void send(String actorId, String payload) throws IOException {
-        Route route;
         synchronized (lockFor(actorId)) {
             if (registry.getLocation(actorId) == null) {
                 throw new IllegalArgumentException("unknown actor " + actorId);
             }
-            route = routeLocked(actorId, payload, null);
-        }
-        if (route != null) {
-            forward(route.node(), actorId, route.epoch(), payload);
+            Route route = routeLocked(actorId, payload, null);
+            // Queue it under the lock: if the actor moved back here between routing
+            // and sending, the old node could return it after newer messages.
+            if (route != null) {
+                forward(route.node(), actorId, route.epoch(), payload);
+            }
         }
     }
 
@@ -648,9 +649,9 @@ public final class MigrationManager implements AutoCloseable {
                 return;
             }
             route = routeLocked(id, payload, sender);
-        }
-        if (route != null) {
-            forwardQuietly(route.node(), id, route.epoch(), payload);
+            if (route != null) {
+                forwardQuietly(route.node(), id, route.epoch(), payload);
+            }
         }
     }
 
