@@ -252,6 +252,7 @@ The other thread pools in the code are not actor runners: `MigrationManager` and
   - `BenchmarkMainTest` (6): the full benchmark run
 - **Coverage:** about 96% of instructions and 91% of branches (JaCoCo). By package: transport 97%, migration 96%, actors 93%, baselines 94%, bench 97%, examples 95%.
 - All 256 tests pass with `mvn clean test`, and GitHub Actions runs them on every push.
+- **Phase 4 QA document:** [`docs/Phase4_QA_Documentation.pdf`](docs/Phase4_QA_Documentation.pdf) lists all 50 documented tests with their requirement, expected and observed results, and status, plus the defects found, coverage, and a summary.
 - **Correctness:** the handoff invariants are argued in `ANUSHA_WORK.md` and checked by the tests and fault runs above. They are not formally verified; a formal model is planned (see "Phase 2 Feedback").
 - **Fault runs:** 200 randomized runs per fault mix (delay, lost protocol messages, partitions), as Phase 1 planned; Phase 3 had used 50. On Linux, 1,800 runs found a rare reordering that 50 runs had missed: 5 of 540,000 messages out of order after an actor moved back to its old node. It is fixed in `MigrationManager` (D-08), and 1,200 runs after the fix had 0 lost, 0 duplicated, 0 out of order, and never two live copies. On the Raspberry Pi, 150 runs had no violations. Details are in `SHRAAVYA_WORK.md`.
 
@@ -277,7 +278,7 @@ mvn test -Dtest='SupervisionTest'                # one suite
 
 | Member | Contributions | Commits (these phases, total) |
 |---|---|---|
-| Sohan Mahesh | Transport layer: TCP and mutual TLS with a shared frame codec; location registry with epochs; `RemoteRouter` connecting `ActorSystem`s across nodes (Phase 2 feedback); automatic migration and per actor metrics (FR11, FR12); Raspberry Pi deployment and evaluation (Phase 4); tests for these; his parts of this README and `SOHAN_WORK.md` | 10 (13) |
+| Sohan Mahesh | Transport layer: TCP and mutual TLS with a shared frame codec; location registry with epochs; `RemoteRouter` connecting `ActorSystem`s across nodes (Phase 2 feedback); automatic migration and per actor metrics (FR11, FR12); Raspberry Pi deployment and evaluation (Phase 4); tests for these; his parts of this README and `SOHAN_WORK.md`; the Phase 4 QA document in `docs/` | 11 (14) |
 | Anusha Ravi Kumar | Actor core and supervision tree with the restart budget; migration handoff protocol with abort and in doubt recovery; reliable ordered forwarding; node command line and correctness argument; thousands of actors on virtual threads (Phase 2 feedback); fix for the reordering bug D-08 (Phase 4); tests for these; her parts of this README and `ANUSHA_WORK.md` | 10 (13) |
 | Shraavya Kishan Bharadwaj | Threads with locks and channel baselines; workload generator and benchmarks; crash and network fault injection harnesses; GitHub Actions CI; `ActorSystemTest` checks, the two node demo, and Jackson removal (Phase 2 feedback); 200 run fault sets that found D-08 and the README code example (Phase 4); tests for these; her parts of this README and `SHRAAVYA_WORK.md` | 10 (13) |
 
