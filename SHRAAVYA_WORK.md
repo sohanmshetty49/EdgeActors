@@ -185,3 +185,17 @@ Phase 2 feedback asked for three things in my areas: test checks that mean somet
 - **README and `pom.xml`.** Removed the unused `jackson-databind` dependency (nothing imported it). The README now says JSON is not used, says the handoff invariants are tested but not formally verified (a formal model is planned), and has a "Phase 2 Feedback and How We Addressed It" table that maps each comment to its change, commit, and tests. Test counts (256), coverage, and commit counts are updated.
 
 All tests pass, repeatedly and when pinned to a single CPU core.
+
+### Phase 4: 200 fault runs per mix, and a README code example
+
+Phase 1 planned 200 randomized migration runs per fault mix; Phase 3 ran 50. Running `BenchmarkMain --net-faults 200` (300 numbered messages per run) three times on a Linux machine found a bug the smaller runs had missed:
+
+| Runs | Lost | Duplicates | Out of order | Two live copies |
+|---|---:|---:|---:|---:|
+| Before the fix: 3 sets x 600 runs (540,000 messages) | 0 | 0 | 5 | 0 |
+| After the fix: 2 sets x 600 runs, different seeds (360,000 messages) | 0 | 0 | 0 | 0 |
+| Raspberry Pi: 150 runs, before the fix (45,000 messages) | 0 | 0 | 0 | 0 |
+
+The out of order messages came from a gap in `MigrationManager.send()` and `onForward()`: an actor moving back to its old node could let an older message arrive after newer ones. Anusha fixed it (D-08, `ANUSHA_WORK.md`). At about one message in 100,000, 50 runs per mix were too few to show it, which is why Phase 1 asked for 200.
+
+The README now has a short code example ("Writing an actor"): a complete 19 line program that defines an actor, starts a system, and sends it messages, for the Phase 1 usability requirement (under 30 lines, following the README).

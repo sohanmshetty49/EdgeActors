@@ -62,6 +62,39 @@ mvn clean test
 mvn -q package -DskipTests
 ```
 
+### Writing an actor
+
+An actor extends `Actor` and handles one message at a time in `receive`. This complete program starts a system, creates an actor, and sends it two messages:
+
+```java
+import com.northeastern.cs5010.actors.*;
+
+public class Hello {
+    public static class Greeter extends Actor {
+        @Override
+        public void receive(Message message) {
+            System.out.println("got " + message.getPayload());
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        ActorSystem system = new ActorSystem("local");
+        ActorRef greeter = system.actorOf(Greeter.class, "greeter");
+        system.send(greeter, new Message(greeter, greeter, "hello"));
+        system.send(greeter, new Message(greeter, greeter, "world"));
+        Thread.sleep(200);
+        system.shutdown();
+    }
+}
+```
+
+```bash
+mvn -q compile
+javac -cp target/classes -d /tmp/hello Hello.java && java -cp target/classes:/tmp/hello Hello
+# got hello
+# got world
+```
+
 ### Messages between two ActorSystems
 
 ```bash
@@ -220,7 +253,7 @@ The other thread pools in the code are not actor runners: `MigrationManager` and
 - **Coverage:** about 96% of instructions and 91% of branches (JaCoCo). By package: transport 97%, migration 96%, actors 93%, baselines 94%, bench 97%, examples 95%.
 - All 256 tests pass with `mvn clean test`, and GitHub Actions runs them on every push.
 - **Correctness:** the handoff invariants are argued in `ANUSHA_WORK.md` and checked by the tests and fault runs above. They are not formally verified; a formal model is planned (see "Phase 2 Feedback").
-- **Fault runs:** 50 randomized runs per fault mix (delay, lost protocol messages, partitions) with 0 lost, 0 duplicated, 0 out of order, and never two live copies. The table is in `SHRAAVYA_WORK.md`.
+- **Fault runs:** 200 randomized runs per fault mix (delay, lost protocol messages, partitions), as Phase 1 planned; Phase 3 had used 50. On Linux, 1,800 runs found a rare reordering that 50 runs had missed: 5 of 540,000 messages out of order after an actor moved back to its old node. It is fixed in `MigrationManager` (D-08), and 1,200 runs after the fix had 0 lost, 0 duplicated, 0 out of order, and never two live copies. On the Raspberry Pi, 150 runs had no violations. Details are in `SHRAAVYA_WORK.md`.
 
 ```bash
 mvn clean test                                   # all tests and the JaCoCo report
@@ -234,15 +267,18 @@ mvn test -Dtest='SupervisionTest'                # one suite
 - The fault injection covers actor crashes, message delay, lost protocol messages, and partitions. A whole node crashing in the middle of a handoff is not injected yet.
 - If the old node never sends DRAINED (for example it crashed), the new node releases the messages it holds after the drain timeout (10 s), so order is only guaranteed while the old node is alive.
 - While a link is down, forwarded messages wait in memory on the sending node; they are not persisted and are lost if that node stops.
-- The location registry is in memory only. Automatic migrations are written to the log, but manual ones are only printed by the CLI.
+- The location registry is in memory only. Automatic migrations are written to the log with the actor, destination, outcome, and duration, but not the source node or epoch; manual ones are only printed by the CLI.
+- An inbound connection refused by TLS is dropped without a log entry.
 - Messages between `ActorSystem`s on different nodes must carry text payloads; other payloads are refused with an error. Actor names must be unique across nodes, because other nodes address an actor by name.
 - The ping-pong demo runs both nodes in one process. Two separate machines use `NodeMain`.
 - The handoff invariants are tested, not formally verified (formal model planned).
 
-## Team Contributions (Phase 3 and Phase 2 Feedback)
+## Team Contributions (Phase 3, Phase 2 Feedback, and Phase 4)
 
-| Member | Contributions This Phase | Commits (total) |
+| Member | Contributions | Commits (these phases, total) |
 |---|---|---|
-| Sohan Mahesh | NIO TCP transport with a shared length prefixed frame codec (`FramedTransport`, `TCPTransport`, `AsyncTransport`); mutual TLS 1.3 transport (`TlsTransport`, `TlsContexts`) and the cluster certificate script; atomic location registry with epoch fencing for migration; per actor processing time metrics (FR12); supervision for migrated actors; automatic migration (`AutoMigrator`, FR11); migration pause time tooling (`BlobActor`, `pause`) and larger frames; Raspberry Pi setup and evaluation; `RemoteRouter` connecting `ActorSystem`s on different nodes through the location registry and transport (Phase 2 feedback); tests for all of these; this README | 9 (12) |
-| Anusha Ravi Kumar | Supervision policies and restart budget; supervision tree with cascades and lifecycle hooks; two phase migration handoff with buffering, forwarding, abort, and in doubt recovery (`MigrationManager`, `HandoffMessage`, `LocalActorHost`); node CLI (`NodeMain`, `NodeShell`); correctness argument; fix for a message loss race found by the crash harness; fix for lost and reordered forwards found by network fault injection (ordered retried outbox, DRAINED fence); supervision and migration tests; per actor `ReentrantLock` so thousands of actors can block at once on virtual threads, with `ManyActorsTest` (Phase 2 feedback) | 9 (12) |
-| Shraavya Kishan Bharadwaj | Threads with locks, channel, and actor implementations of the same workload; seeded workload generator with hot key skew; latency percentiles; deterministic crash injection harness; network fault injection (`ChaosTransport`, `MigrationFaultHarness`, `SequenceRecorder`) that found two protocol bugs; benchmark runner, CLI, and report; GitHub Actions CI; contract, harness, and benchmark tests; `ActorSystemTest` checks of processing, order, depth and dead letters, the two node ping-pong demo, Jackson removal, and the Phase 2 feedback section of this README (Phase 2 feedback) | 9 (12) |
+| Sohan Mahesh | Transport layer: TCP and mutual TLS with a shared frame codec; location registry with epochs; `RemoteRouter` connecting `ActorSystem`s across nodes (Phase 2 feedback); automatic migration and per actor metrics (FR11, FR12); Raspberry Pi deployment and evaluation (Phase 4); tests for these; his parts of this README and `SOHAN_WORK.md` | 10 (13) |
+| Anusha Ravi Kumar | Actor core and supervision tree with the restart budget; migration handoff protocol with abort and in doubt recovery; reliable ordered forwarding; node command line and correctness argument; thousands of actors on virtual threads (Phase 2 feedback); fix for the reordering bug D-08 (Phase 4); tests for these; her parts of this README and `ANUSHA_WORK.md` | 10 (13) |
+| Shraavya Kishan Bharadwaj | Threads with locks and channel baselines; workload generator and benchmarks; crash and network fault injection harnesses; GitHub Actions CI; `ActorSystemTest` checks, the two node demo, and Jackson removal (Phase 2 feedback); 200 run fault sets that found D-08 and the README code example (Phase 4); tests for these; her parts of this README and `SHRAAVYA_WORK.md` | 10 (13) |
+
+Anusha's total includes one Phase 3 commit (21c8a8d) made under her Northeastern email.
