@@ -114,7 +114,7 @@ Tests (`RemoteRouterTest`, 14): 1,000 ping-pong round trips between two `ActorSy
 
 ### Pi evaluation
 
-Run on the Raspberry Pi 4 (edge) and a laptop on the same Wi-Fi (standing in for the cloud node).
+Run on December 6, 2026 at commit 3120c96, on the Raspberry Pi 4 (edge, Raspberry Pi OS Lite 64 bit, 4 cores, Java 21.0.13.1) and a MacBook Air (cloud node) on the same home Wi-Fi.
 
 **1. Full test suite on the Pi**
 
@@ -124,7 +124,7 @@ cd ~/EdgeActors && git pull && mvn clean test
 
 | Machine | Tests | Result |
 |---|---:|---|
-| Raspberry Pi 4 | | |
+| Raspberry Pi 4 | 256 | Tests run: 256, Failures: 0, Errors: 0, Skipped: 0; BUILD SUCCESS in 1 min 41 s |
 
 **2. Benchmarks on the Pi** (same command on the laptop for comparison)
 
@@ -135,8 +135,9 @@ java -cp target/classes com.northeastern.cs5010.bench.BenchmarkMain --faults --n
 
 | Machine | threads+locks (ops/s) | channels (ops/s) | actors (ops/s) | actors read p99 (us) | Network fault runs: invariants held? |
 |---|---:|---:|---:|---:|---|
-| Raspberry Pi 4 | | | | | |
-| Laptop | | | | | |
+| Raspberry Pi 4 | 9,127,158 | 678,486 | 547,584 | 298.1 | Yes: 150 runs (50 per fault mix), 45,000 messages, 0 lost, 0 duplicated, 0 out of order, never two live copies |
+
+All three models gave the correct totals. Crash injection on the Pi (4 workers, 100,000 jobs per row): 0 lost and 0 duplicates at every crash rate; with a budget of 3 restarts per 60 s all 4 workers stopped and the remaining 99,730 jobs were reported as dead letters. The Mac benchmark was not run.
 
 **3. Migration pause time, Pi to laptop** (both nodes running `NodeMain`, at the `pi>` prompt)
 
@@ -148,9 +149,11 @@ pause mac 1048576 10
 
 | State size | Mean (ms) | Std dev (ms) | Min (ms) | Max (ms) | Committed |
 |---:|---:|---:|---:|---:|---|
-| 1 KB | | | | | |
-| 100 KB | | | | | |
-| 1 MB | | | | | |
+| 1 KB | 46.11 | 64.85 | 14.52 | 162.08 | 5 of 5 |
+| 100 KB | 55.42 | 33.93 | 33.20 | 114.63 | 5 of 5 |
+| 1 MB | 165.69 | 24.49 | 138.79 | 203.18 | 5 of 5 |
+
+Over Wi-Fi a 1 MB actor pauses about 166 ms on average. The large spread at 1 KB comes from one slow run (162 ms) among faster ones.
 
 **4. Live migration and auto-migration demo**
 
@@ -160,5 +163,6 @@ Automatic: start the Pi node with `--auto-migrate mac --auto-cpu 0.8`, `spawn c`
 
 | Demo | Result |
 |---|---|
-| Manual migration under load, Pi to laptop | |
-| Automatic migration on CPU load | |
+| Manual migration, Pi to Mac | `send c 1000`, `migrate c mac` (COMMITTED in 57 ms), `send c 1000`; on the Mac: `location=mac epoch=1 status=ACTIVE count=2000 sum=2001000 outOfOrder=0` |
+| Automatic migration on CPU load (`--auto-cpu 0.8`) | With all 4 Pi cores loaded, the Pi logged `auto-migrating c to mac: CPU load 100% reached 80%` and `COMMITTED in 112 ms` with no command typed; 2,000 messages sent afterwards reached the actor on the Mac in order (`count=2000 outOfOrder=0`) |
+| Automatic migration on mailbox depth (`--auto-depth 20`, CPU check off) | `send c 1000` kept the actor on the Pi; during `send c 200000` the Pi logged `auto-migrating c to mac: mailbox depth 366 reached 20` and `COMMITTED in 1828 ms`; on the Mac: `count=201000 sum=20200600500 outOfOrder=0`, so messages sent before, during and after the move all arrived once and in order |

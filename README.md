@@ -157,7 +157,7 @@ This runs the same workload on threads with locks, channels, and actors, prints 
 | FR12: Per actor metrics (mailbox depth, processing time, current node) | Complete | `ActorSystem.processedCount()` / `averageProcessingMicros()`, `LocalActorHost.metrics()`; `metrics <actor>` in the node shell |
 | FR13: Workload generator and failure injection harness | Complete | `bench/WorkloadGenerator`; actor crashes: `bench/FaultInjectionHarness`; network delay, lost messages, partitions: `bench/ChaosTransport`, `bench/MigrationFaultHarness` |
 | FR14: Same workload on threads with locks and channel baselines | Complete | `baselines/LockedCounterService`, `baselines/ChannelCounterService`, `baselines/ActorCounterService` |
-| UC1: Live migration under load | Complete (one machine) | `MigrationManagerTest` runs it over real TCP sockets; the two node run uses `NodeMain` |
+| UC1: Live migration under load | Complete (Raspberry Pi and laptop) | `MigrationManagerTest` over real TCP sockets; manual and automatic migration from the Pi to a MacBook Air with `NodeMain` (results in `SOHAN_WORK.md` under "Pi evaluation") |
 | UC2: Supervised failure recovery | Complete | `SupervisionTest`, `FaultInjectionHarnessTest`, `HostSupervisionTest` (migrated actors) |
 
 ## Phase 2 Feedback and How We Addressed It
@@ -230,7 +230,7 @@ mvn test -Dtest='SupervisionTest'                # one suite
 
 ## Known Issues
 
-- The Raspberry Pi results (benchmarks, migration pause time for 1 KB, 100 KB and 1 MB, and the two node demo) are measured with the commands in `SOHAN_WORK.md` under "Pi evaluation"; the network fault runs so far ran both nodes on one machine.
+- The Raspberry Pi results (full test suite, benchmarks, migration pause time for 1 KB, 100 KB and 1 MB over Wi-Fi, and manual and automatic migration to a laptop) are in `SOHAN_WORK.md` under "Pi evaluation". The randomized network fault runs put both nodes on one machine (a Linux machine or the Pi), not on two machines.
 - The fault injection covers actor crashes, message delay, lost protocol messages, and partitions. A whole node crashing in the middle of a handoff is not injected yet.
 - If the old node never sends DRAINED (for example it crashed), the new node releases the messages it holds after the drain timeout (10 s), so order is only guaranteed while the old node is alive.
 - While a link is down, forwarded messages wait in memory on the sending node; they are not persisted and are lost if that node stops.
