@@ -4,7 +4,10 @@ import java.io.Serializable;
 
 /**
  * Message envelope with sender, recipient, and payload.
- * Tracks timestamp for ordering guarantees.
+ *
+ * <p>The timestamp records when the message was created, for logging and
+ * monitoring. Ordering does not depend on it: each mailbox is FIFO, so
+ * messages from one sender are processed in the order they were sent.
  */
 public class Message implements Serializable {
     private static final long serialVersionUID = 1L;

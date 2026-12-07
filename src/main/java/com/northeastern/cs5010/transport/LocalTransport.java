@@ -42,6 +42,11 @@ public class LocalTransport implements Transport {
         return null;
     }
 
+    /** True if a LocalTransport with this node name exists in this JVM, so a send to it is not dropped. */
+    public static boolean exists(String nodeName) {
+        return channels.containsKey(nodeName);
+    }
+
     @Override
     public boolean isConnected() {
         return connected;

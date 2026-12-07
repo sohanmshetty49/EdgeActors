@@ -97,6 +97,21 @@ Run the trigger on the edge node only; two nodes triggering toward each other co
 | `AutoMigratorTest` | No trigger when quiet or empty; deep mailbox moves only the busiest actor with no loss; CPU trigger; cooldown; aborted attempts; running on its own under load; flags and validation |
 | `LargeFrameTest`, `PauseTimeTest` | Random frames in random read sizes; 3 MB frames; a 2 MB message over real TCP; a 1 MB actor migrating over TCP; the `pause` command |
 
+### ActorSystem across nodes: `RemoteRouter` (Phase 2 feedback)
+
+Phase 2 feedback: "LocationRegistry and LocalTransport aren't connected to ActorSystem yet." In Phase 3 the registry and transports drove live migration (`MigrationManager`), but an `ActorSystem` still only delivered to actors on its own node. `RemoteRouter` connects them:
+
+- **Registry.** Every actor started by an `ActorSystem` is registered under its name with its node, and removed when it stops. Each change is announced to the other nodes, so every node's `LocationRegistry` knows where the actors on the other nodes live. `ActorSystem.actorFor(name)` returns a reference to an actor wherever it runs.
+- **Sending.** `ActorSystem.send()` hands a message for an actor on another node to the router, which finds the node in the registry and sends it over the transport. The receiving node delivers it to the actor with that name. The sender is a reference to the remote actor, so a reply goes back the same way.
+- **Both transports.** Works over `LocalTransport` (in memory, one JVM) and over `TCPTransport` / `TlsTransport`.
+- **Any start order.** A starting router sends HELLO and the other nodes answer with the actors they run, so a node that joins late still learns where everything is.
+- **No silent losses.** A message for an unknown node, an unreachable node, a configured `LocalTransport` node that does not exist, or an actor that does not run on the receiving node is counted as a dead letter, and the router counts the failed send.
+- **Text only.** Payloads between nodes are text, carried exactly with every field Base64 encoded. Java serialization and JSON are not used; the `ActorRef` and `Message` Javadoc now say so.
+- **Order.** Messages from one sender to one actor stay in order: one ordered stream per pair of nodes, and a FIFO mailbox at the receiver.
+- `ActorSystem` itself only gained a small `Remote` interface, so the `actors` package still does not depend on `transport`. Local sends work exactly as before, and without a router a message for another node is a dead letter, as it was.
+
+Tests (`RemoteRouterTest`, 14): 1,000 ping-pong round trips between two `ActorSystem`s over `LocalTransport` and over TCP, all replies once and in order; the registry follows actors starting and stopping on both nodes; a node that starts later still learns existing actors; local delivery never touches the network; unknown nodes, unreachable nodes, missing peers and missing actors become dead letters; non-text payloads are refused; any text (separators, newlines, Unicode, empty) is carried exactly; malformed frames are ignored; closing detaches the router.
+
 ### Pi evaluation
 
 Run on the Raspberry Pi 4 (edge) and a laptop on the same Wi-Fi (standing in for the cloud node).

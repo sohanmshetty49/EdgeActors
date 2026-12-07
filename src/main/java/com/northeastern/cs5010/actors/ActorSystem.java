@@ -29,16 +29,48 @@ import java.util.function.LongSupplier;
  *
  * <p>Every actor runs on its own virtual thread, so the system scales to
  * thousands of actors on a Raspberry Pi without one OS thread per actor.
+ *
+ * <p><b>Other nodes.</b> With a {@link Remote} attached (see
+ * {@code transport.RemoteRouter}), a message for an actor on another node is
+ * handed to it and travels over a transport; every actor started or stopped
+ * here is reported to it, so the location registry always knows where each
+ * actor lives. Actor names should be unique across the nodes that talk to
+ * each other, because other nodes address an actor by its name.
  */
 public class ActorSystem {
     private static final System.Logger LOG = System.getLogger(ActorSystem.class.getName());
 
     private final Map<String, ActorCell> cells = new ConcurrentHashMap<>();
+    /** Live actors by name, so a message from another node can find its recipient. */
+    private final Map<String, ActorCell> byName = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final String nodeName;
     private final LongSupplier clock;
     private final AtomicLong deadLetters = new AtomicLong();
     private final AtomicLong rootStops = new AtomicLong();
+    private volatile Remote remote;
+
+    /**
+     * Connects this system to other nodes. Implemented by
+     * {@code transport.RemoteRouter}, which keeps the actors package free of
+     * any transport code.
+     */
+    public interface Remote {
+        /**
+         * Sends a message to an actor on another node. Returns false if it
+         * could not be sent, in which case the system counts a dead letter.
+         */
+        boolean route(Message message);
+
+        /** An actor started on this node. */
+        void actorStarted(ActorRef ref);
+
+        /** An actor on this node stopped. */
+        void actorStopped(ActorRef ref);
+
+        /** The node an actor with this name lives on, or null if unknown. */
+        String locate(String name);
+    }
 
     public ActorSystem(String nodeName) {
         this(nodeName, System::nanoTime);
@@ -48,6 +80,39 @@ public class ActorSystem {
     ActorSystem(String nodeName, LongSupplier clock) {
         this.nodeName = nodeName;
         this.clock = clock;
+    }
+
+    /** This node's name; every ActorRef created here carries it as its location. */
+    public String nodeName() {
+        return nodeName;
+    }
+
+    /**
+     * Connects this system to other nodes, or disconnects it with null. Actors
+     * already running are reported to the new remote straight away.
+     */
+    public void attachRemote(Remote newRemote) {
+        this.remote = newRemote;
+        if (newRemote != null) {
+            for (ActorCell cell : byName.values()) {
+                newRemote.actorStarted(cell.ref);
+            }
+        }
+    }
+
+    /**
+     * A reference for sending to the actor with this name: the local actor if
+     * it runs here, otherwise a reference to the node the attached remote says
+     * it lives on. Returns null if the name is unknown.
+     */
+    public ActorRef actorFor(String name) {
+        ActorCell local = byName.get(name);
+        if (local != null && !local.stopped) {
+            return local.ref;
+        }
+        Remote r = remote;
+        String node = r == null ? null : r.locate(name);
+        return node == null || node.equals(nodeName) ? null : new ActorRef(name, node);
     }
 
     // ------------------------------------------------------------ creation
@@ -90,7 +155,12 @@ public class ActorSystem {
             }
         }
         cells.put(ref.getId(), cell);
+        byName.putIfAbsent(name, cell);
         executor.execute(new ActorRunner(cell, this));
+        Remote r = remote;
+        if (r != null) {
+            r.actorStarted(ref);
+        }
         return ref;
     }
 
@@ -98,10 +168,19 @@ public class ActorSystem {
 
     /**
      * Send a message to an actor. Messages to a stopped or unknown actor are
-     * counted as dead letters instead of being delivered.
+     * counted as dead letters instead of being delivered. A message for an
+     * actor on another node goes to the attached {@link Remote}; if none is
+     * attached, or it cannot send the message, it is a dead letter too.
      */
     public void send(ActorRef recipient, Message message) throws InterruptedException {
         ActorCell cell = cells.get(recipient.getId());
+        if (cell == null && !nodeName.equals(recipient.getLocation())) {
+            Remote r = remote;
+            if (r == null || !r.route(message)) {
+                deadLetters.incrementAndGet();
+            }
+            return;
+        }
         if (cell == null || cell.stopped) {
             deadLetters.incrementAndGet();
             return;
@@ -115,6 +194,19 @@ public class ActorSystem {
                 deadLetters.incrementAndGet();
             }
         }
+    }
+
+    /**
+     * Delivers a message that arrived from another node to the local actor
+     * with this name. Counted as a dead letter if no such actor runs here.
+     */
+    public void deliverLocal(String name, Message message) throws InterruptedException {
+        ActorCell cell = byName.get(name);
+        if (cell == null || cell.stopped) {
+            deadLetters.incrementAndGet();
+            return;
+        }
+        send(cell.ref, message);
     }
 
     /**
@@ -219,6 +311,11 @@ public class ActorSystem {
         // The runner thread wakes up, sees stopped, and runs postStop itself.
         cell.wakeRunner();
         cells.remove(cell.ref.getId());
+        byName.remove(cell.ref.getPath(), cell);
+        Remote r = remote;
+        if (r != null) {
+            r.actorStopped(cell.ref);
+        }
         if (cell.parent != null) {
             cell.parent.children.remove(cell);
         }

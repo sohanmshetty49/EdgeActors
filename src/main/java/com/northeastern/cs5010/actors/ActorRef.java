@@ -5,9 +5,12 @@ import java.util.UUID;
 import java.util.Objects;
 
 /**
- * Immutable reference to an actor.
- * Contains unique ID and location information.
- * Serializable for remote messaging.
+ * Immutable reference to an actor: a unique id, the actor's name (path), and
+ * the node it lives on (location).
+ *
+ * <p>To reach another node, {@code transport.RemoteRouter} sends only the
+ * name and node as text and the receiving node finds the actor by name; Java
+ * serialization is not used for remote messages.
  */
 public class ActorRef implements Serializable {
     private static final long serialVersionUID = 1L;
