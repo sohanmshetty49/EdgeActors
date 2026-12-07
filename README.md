@@ -10,7 +10,7 @@ EdgeActors is a Java 21 actor framework that can move a running actor between a 
 |---|---|---|
 | Sohan Mahesh | @sohanmshetty49 | Transport layer (TCP/TLS codec), location registry, Raspberry Pi deployment |
 | Anusha Ravi Kumar | @anusha24-bit | Actor core, supervision tree, migration handoff protocol, correctness argument |
-| Shravya Kishan Bharadwaj | @shraavya-BK | Threads with locks and channel baselines, workload generator, failure injection harness, benchmarks |
+| Shraavya Kishan Bharadwaj | @shraavya-BK | Threads with locks and channel baselines, workload generator, failure injection harness, benchmarks |
 
 Detailed write ups per member: `SOHAN_WORK.md`, `ANUSHA_WORK.md`, `SHRAAVYA_WORK.md`.
 
@@ -24,7 +24,8 @@ EdgeActors/
     actors/       Actor runtime and supervision: ActorSystem, Actor, ActorRef, Message, Mailbox,
                   ActorRunner, ActorCell, Supervision, RestartBudget, EscalatedFailure
     transport/    Transport and registry: Transport, AsyncTransport, LocalTransport,
-                  FramedTransport (frame codec), TCPTransport, TlsTransport, TlsContexts, LocationRegistry
+                  FramedTransport (frame codec), TCPTransport, TlsTransport, TlsContexts, LocationRegistry,
+                  RemoteRouter (connects ActorSystems on different nodes)
     migration/    Migration manager: MigrationManager (handoff protocol), HandoffMessage, ActorHost,
                   LocalActorHost (supervised host), MigratableActor, CounterActor, BlobActor,
                   AutoMigrator (automatic migration), NodeMain, NodeShell, NodeConfig
@@ -33,9 +34,9 @@ EdgeActors/
     bench/        Workload generator and harnesses: WorkloadSpec, WorkloadGenerator, BenchmarkRunner,
                   LatencyRecorder, FaultPlan, FaultInjectionHarness (actor crashes), ChaosTransport,
                   MigrationFaultHarness, SequenceRecorder (network faults), BenchmarkReport, BenchmarkMain
-    examples/     EchoActor
+    examples/     EchoActor, PingPongDemo (two node message demo)
   src/test/java/com/northeastern/cs5010/
-    actors/  transport/  migration/  baselines/  bench/
+    actors/  transport/  migration/  baselines/  bench/  examples/
   scripts/gen-cluster-certs.sh    creates the cluster CA and one TLS keystore per node
   .github/workflows/ci.yml        builds and tests every push on Java 21
   SOHAN_WORK.md  ANUSHA_WORK.md  SHRAAVYA_WORK.md
@@ -59,6 +60,28 @@ mvn clean test
 
 # 4. Build the jar used by the commands below
 mvn -q package -DskipTests
+```
+
+### Messages between two ActorSystems
+
+```bash
+mvn -q compile
+java -cp target/classes com.northeastern.cs5010.examples.PingPongDemo                 # in-memory transport
+java -cp target/classes com.northeastern.cs5010.examples.PingPongDemo --tcp --count 10  # real TCP sockets
+```
+
+Two `ActorSystem`s, `edge` and `cloud`, run in one process, each with its own `LocationRegistry`, transport, and `RemoteRouter`. The edge node finds the `pong` actor on the cloud node through its registry, sends it numbered pings, and the replies come back to the edge node. Every hop is printed, and a summary checks that every reply arrived exactly once and in order:
+
+```
+Two nodes: edge and cloud over LocalTransport (in memory)
+Registry on edge: pong runs on cloud
+  edge/ping  sends ping-1 to cloud/pong
+  cloud/pong  received ping-1 from edge/ping, replying pong-1
+  edge/ping  received pong-1 from cloud/pong
+  ...
+Summary: 5 pings sent, 5 pongs received, in order: yes
+  edge router sent 5, cloud router received 5; cloud router sent 5, edge router received 5
+  dead letters: 0, time: 128 ms
 ```
 
 ### Live migration between two nodes (primary use case UC1)
@@ -121,7 +144,7 @@ This runs the same workload on threads with locks, channels, and actors, prints 
 | Functional Requirement (from Phase 1) | Status | Where to Find It |
 |---|---|---|
 | FR1: Actor with private state and a mailbox, one message at a time | Complete | `actors/Actor`, `actors/Mailbox`, `actors/ActorRunner` |
-| FR2: Asynchronous send through an actor reference | Complete | `ActorSystem.send()`, `actors/ActorRef` |
+| FR2: Asynchronous send through an actor reference | Complete | `ActorSystem.send()`, `actors/ActorRef`; to actors on other nodes through `transport/RemoteRouter` and `ActorSystem.actorFor()` |
 | FR3: Per sender message order | Complete | `actors/Mailbox` (FIFO), `transport/FramedTransport` (one ordered inbox per sender) |
 | FR4: Supervision tree with restart, stop, escalate | Complete | `actors/Supervision`, `ActorSystem.handleFailure()`, `ActorSystem.spawnChild()` |
 | FR5: Restart budget of N restarts within T seconds | Complete | `actors/RestartBudget`; an exhausted budget escalates |
@@ -137,20 +160,33 @@ This runs the same workload on threads with locks, channels, and actors, prints 
 | UC1: Live migration under load | Complete (one machine) | `MigrationManagerTest` runs it over real TCP sockets; the two node run uses `NodeMain` |
 | UC2: Supervised failure recovery | Complete | `SupervisionTest`, `FaultInjectionHarnessTest`, `HostSupervisionTest` (migrated actors) |
 
+## Phase 2 Feedback and How We Addressed It
+
+| Phase 2 feedback | What we changed | Commit (author) | Tests |
+|---|---|---|---|
+| `LocationRegistry` and `LocalTransport` aren't connected to `ActorSystem` yet | `RemoteRouter` connects an `ActorSystem` to a `LocationRegistry` and a transport (`LocalTransport`, TCP, or TLS). Every actor that starts is registered under its name and announced to the other nodes. `ActorSystem.send()` hands a message for an actor on another node to the router, which looks up the node in the registry and sends it. `ActorSystem.actorFor(name)` finds an actor on any node. | "Route ActorSystem messages to other nodes through the location registry and transport" (Sohan) | `RemoteRouterTest` (14): 1,000 round trips over `LocalTransport` and over TCP, all replies once and in order; nodes starting in any order; unknown nodes and actors become dead letters |
+| A small demo showing messages flowing would help | `examples/PingPongDemo` runs two `ActorSystem`s, `edge` and `cloud`, and prints every hop of a ping-pong exchange between them, over `LocalTransport` or with `--tcp` over real sockets (see "Messages between two ActorSystems" above) | "Add a two-node ping-pong demo of messages flowing between ActorSystems" (Shraavya) | `PingPongDemoTest` (6): both transports, 500 pings in order, every reply exactly once, the printed hops, the command line |
+| `ActorSystem` uses a fixed pool of 10 threads and each runner blocks on `take()`, so an 11th actor would never run | Since Phase 3 every actor runs on its own virtual thread (`Executors.newVirtualThreadPerTaskExecutor()`), with no upper limit. A runner waiting in `take()` parks only its virtual thread. Testing this found a second limit: actor locks used `synchronized`, which on Java 21 pins a blocked virtual thread to an OS thread, so only as many actors as CPU cores could block inside `receive` at once. The locks are now `ReentrantLock`s. | "Test that thousands of actors run at once on virtual threads" (Anusha) | `ManyActorsTest` (3): an 11th actor runs while 10 others are blocked; 2,000 actors blocked inside `receive` at the same time (only 2 could before the lock change); a new actor runs at once next to 500 idle ones |
+| Some `ActorSystemTest` checks assert `depth >= 0`, which is always true | `ActorSystemTest` now checks what was actually processed: the exact message, 1,000 numbered messages processed once each in send order, each sender's order kept with 4 senders at once, a mailbox depth of exactly 3 while the actor is busy and 0 after, and dead letters after a stop. A similar always true check in `MigrationManagerTest` (`durationMillis() >= 0`) was also replaced. | "Check message processing and order in ActorSystemTest" (Shraavya); `MigrationManagerTest` in Anusha's commit above | `ActorSystemTest` (7). The order checks fail if the mailbox is changed to break order. |
+| The README mentions JSON serialization, which isn't in the code | JSON is not used and is not planned. Messages, handoff messages, and snapshots use a fixed text encoding (see "Scope and Design Changes" below). The unused Jackson dependency is removed from `pom.xml`, and the `ActorRef` Javadoc now says that messages to other nodes are sent as text, not with Java serialization. | "Remove unused Jackson dependency and answer Phase 2 feedback in the README" (Shraavya); Javadoc in Sohan's commit above | The build and all tests run without Jackson |
+| The README mentions verified invariants, which aren't in the code | The handoff invariants (I1 no loss, I2 no duplication, I3 one live location, plus per sender order) are argued in prose in `ANUSHA_WORK.md` ("Correctness argument") and checked by tests, not formally verified. Formal verification, for example a TLA+ model of the handoff, is planned and is not in the code. | Same README commit (Shraavya) | Every migration test checks count, sum, and order of numbered messages; `NetworkFaultTest` and `BenchmarkMain --net-faults` check all three invariants on randomized runs with delay, lost messages, and partitions |
+
+The other thread pools in the code are not actor runners: `MigrationManager` and `AutoMigrator` each use a few single threads for the protocol, timers, and retries, and `LocalActorHost` gives each migratable actor its own virtual thread.
+
 ## Scope and Design Changes Since Phase 1
 
 | Change | Reason |
 |---|---|
 | Mutual TLS 1.3 with one certificate per node, signed by a cluster CA, instead of a shared key over TLS | Each node proves its own identity, and a node without a certificate from the cluster CA fails the handshake and is refused. No single secret is shared by every node. |
 | Handoff redesigned as a two phase exchange (PREPARE / PREPARED, then COMMIT / COMMITTED, with ABORT and QUERY) | Every step is acknowledged, so each crash point has a defined recovery. Buffered messages travel inside COMMIT, and QUERY settles a migration whose outcome is unknown. |
-| Each actor runs on its own Java 21 virtual thread instead of a shared dispatcher pool | Virtual threads make one thread per actor cheap, which keeps the runtime simple and lets thousands of idle actors run on the Pi. |
-| Handoff messages and snapshots use a fixed text encoding instead of Jackson JSON | The decoder only accepts the known message types, which avoids the risks of general purpose deserialization. Jackson is still declared in `pom.xml` and will be removed. |
+| Each actor runs on its own Java 21 virtual thread instead of a shared dispatcher pool, and actor locks are `ReentrantLock`s instead of `synchronized` | Virtual threads make one thread per actor cheap, which keeps the runtime simple and lets thousands of actors run on the Pi. On Java 21 a virtual thread blocked inside `synchronized` stays pinned to an OS thread, which limited blocked actors to the number of CPU cores; `ReentrantLock` removes that limit. |
+| Handoff messages, snapshots, and messages between `ActorSystem`s use a fixed text encoding instead of Jackson JSON | The decoder only accepts the known message types, which avoids the risks of general purpose deserialization. JSON is not used anywhere, and Jackson has been removed from `pom.xml`. |
 | Custom benchmark runner instead of JMH | The comparison needs many client threads, a correctness check of the final totals, and timing that includes queued asynchronous writes. This is a whole system measurement rather than a microbenchmark. |
 | Location registry kept in memory instead of persisted to disk | Actor state is in memory by design (persistence is out of scope), so after a restart a saved registry would point to actors that no longer exist. |
 | Two additions to the handoff protocol: an ordered, retried outbox per peer, and a DRAINED message that fences a new location until the old one has forwarded everything | Network fault injection showed that forwarded messages could be lost during a partition, and could arrive out of order when an actor moved back toward its sender. Both are fixed, and the fault runs now show no loss and no reordering. |
 | Migrated actors are supervised by their host, which acts as the root of the tree on that node | Migratable actors run in `LocalActorHost`, so the host applies the same `Supervision` policies and restart budget as the `ActorSystem`. |
 | Frame size limit raised from 1 MiB to 8 MiB | Needed to migrate an actor with 1 MB of state, the largest size in the Phase 1 performance plan. |
-| Work split changed from the Phase 1 timeline: Anusha owns supervision and the correctness argument together with the handoff; Shravya owns both baselines, the harness, and benchmarks | Supervision is part of `ActorSystem`, so it stayed with the actor core. The baselines and the harness share the workload code, so one person owns them. |
+| Work split changed from the Phase 1 timeline: Anusha owns supervision and the correctness argument together with the handoff; Shraavya owns both baselines, the harness, and benchmarks | Supervision is part of `ActorSystem`, so it stayed with the actor core. The baselines and the harness share the workload code, so one person owns them. |
 
 ## Design Patterns and Principles Applied
 
@@ -168,8 +204,10 @@ This runs the same workload on threads with locks, channels, and actors, prints 
 
 ## Testing
 
-- **Unit tests:** JUnit 5, 132 tests for the actor core, supervision and per actor metrics (`ActorSystemTest`, `SupervisionTest`, `ProcessingMetricsTest`), frame codec and registry (`FramedTransportTest`, `LargeFrameTest`, `LocationRegistryTest`, `LocationRegistryMigrationTest`, `LocalTransportTest`), handoff messages, hosts and host supervision (`HandoffMessageTest`, `LocalActorHostTest`, `HostSupervisionTest`, `ActorMetricsTest`, `CounterActorTest`, `NodeConfigTest`, `NodeMainTest`), the three baselines (a shared contract test for each model), and the workload generator, percentiles, and benchmark runner.
-- **Integration tests:** 98 tests that run whole workflows over real sockets:
+- **Unit tests:** JUnit 5, 138 tests for the actor core, supervision, many actors at once, and per actor metrics (`ActorSystemTest`, `SupervisionTest`, `ManyActorsTest`, `ProcessingMetricsTest`), frame codec and registry (`FramedTransportTest`, `LargeFrameTest`, `LocationRegistryTest`, `LocationRegistryMigrationTest`, `LocalTransportTest`), handoff messages, hosts and host supervision (`HandoffMessageTest`, `LocalActorHostTest`, `HostSupervisionTest`, `ActorMetricsTest`, `CounterActorTest`, `NodeConfigTest`, `NodeMainTest`), the three baselines (a shared contract test for each model), and the workload generator, percentiles, and benchmark runner.
+- **Integration tests:** 118 tests that run whole workflows across nodes:
+  - `RemoteRouterTest` (14): two `ActorSystem`s exchanging messages through the location registry, over `LocalTransport` and over TCP
+  - `PingPongDemoTest` (6): the two node demo over both transports, every reply once and in order
   - `MigrationManagerTest` (24): migration over TCP while messages keep arriving, chained forwarding, unreachable destination (UC1 flow A1), lost replies with abort or in doubt recovery (flow A2), duplicate PREPARE
   - `ReliableForwardingTest` (5): forwards across a down link are retried in order instead of lost; an actor moving back toward its sender gets that sender's messages in order
   - `AutoMigratorTest` (10): automatic migration on mailbox depth and CPU load, cooldown, and no lost messages when it fires under load
@@ -179,13 +217,14 @@ This runs the same workload on threads with locks, channels, and actors, prints 
   - `NodeShellTest` (9): the node CLI
   - `FaultInjectionHarnessTest` (7): supervised workers under injected crashes with no lost jobs
   - `BenchmarkMainTest` (6): the full benchmark run
-- **Coverage:** 96.1% of instructions and 91.8% of branches (JaCoCo). By package: transport 97%, migration 96%, actors 91%, baselines 94%, bench 97%.
-- All 230 tests pass with `mvn clean test`, and GitHub Actions runs them on every push.
+- **Coverage:** about 96% of instructions and 91% of branches (JaCoCo). By package: transport 97%, migration 96%, actors 93%, baselines 94%, bench 97%, examples 95%.
+- All 256 tests pass with `mvn clean test`, and GitHub Actions runs them on every push.
+- **Correctness:** the handoff invariants are argued in `ANUSHA_WORK.md` and checked by the tests and fault runs above. They are not formally verified; a formal model is planned (see "Phase 2 Feedback").
 - **Fault runs:** 50 randomized runs per fault mix (delay, lost protocol messages, partitions) with 0 lost, 0 duplicated, 0 out of order, and never two live copies. The table is in `SHRAAVYA_WORK.md`.
 
 ```bash
 mvn clean test                                   # all tests and the JaCoCo report
-mvn test -Dtest='MigrationManagerTest,ReliableForwardingTest,AutoMigratorTest,NetworkFaultTest,PauseTimeTest,TCPTransportTest,TlsTransportTest,NodeShellTest,FaultInjectionHarnessTest,BenchmarkMainTest'   # integration tests only
+mvn test -Dtest='MigrationManagerTest,ReliableForwardingTest,AutoMigratorTest,NetworkFaultTest,PauseTimeTest,TCPTransportTest,TlsTransportTest,NodeShellTest,FaultInjectionHarnessTest,BenchmarkMainTest,RemoteRouterTest,PingPongDemoTest'   # integration tests only
 mvn test -Dtest='SupervisionTest'                # one suite
 ```
 
@@ -196,12 +235,14 @@ mvn test -Dtest='SupervisionTest'                # one suite
 - If the old node never sends DRAINED (for example it crashed), the new node releases the messages it holds after the drain timeout (10 s), so order is only guaranteed while the old node is alive.
 - While a link is down, forwarded messages wait in memory on the sending node; they are not persisted and are lost if that node stops.
 - The location registry is in memory only. Automatic migrations are written to the log, but manual ones are only printed by the CLI.
-- `jackson-databind` is declared in `pom.xml` but unused.
+- Messages between `ActorSystem`s on different nodes must carry text payloads; other payloads are refused with an error. Actor names must be unique across nodes, because other nodes address an actor by name.
+- The ping-pong demo runs both nodes in one process. Two separate machines use `NodeMain`.
+- The handoff invariants are tested, not formally verified (formal model planned).
 
-## Team Contributions (Phase 3)
+## Team Contributions (Phase 3 and Phase 2 Feedback)
 
 | Member | Contributions This Phase | Commits (total) |
 |---|---|---|
-| Sohan Mahesh | NIO TCP transport with a shared length prefixed frame codec (`FramedTransport`, `TCPTransport`, `AsyncTransport`); mutual TLS 1.3 transport (`TlsTransport`, `TlsContexts`) and the cluster certificate script; atomic location registry with epoch fencing for migration; per actor processing time metrics (FR12); supervision for migrated actors; automatic migration (`AutoMigrator`, FR11); migration pause time tooling (`BlobActor`, `pause`) and larger frames; Raspberry Pi setup and evaluation; tests for all of these; this README | 8 (11) |
-| Anusha Ravi Kumar | Supervision policies and restart budget; supervision tree with cascades and lifecycle hooks; two phase migration handoff with buffering, forwarding, abort, and in doubt recovery (`MigrationManager`, `HandoffMessage`, `LocalActorHost`); node CLI (`NodeMain`, `NodeShell`); correctness argument; fix for a message loss race found by the crash harness; fix for lost and reordered forwards found by network fault injection (ordered retried outbox, DRAINED fence); supervision and migration tests | 8 (11) |
-| Shravya Kishan Bharadwaj | Threads with locks, channel, and actor implementations of the same workload; seeded workload generator with hot key skew; latency percentiles; deterministic crash injection harness; network fault injection (`ChaosTransport`, `MigrationFaultHarness`, `SequenceRecorder`) that found two protocol bugs; benchmark runner, CLI, and report; GitHub Actions CI; contract, harness, and benchmark tests | 6 (9) |
+| Sohan Mahesh | NIO TCP transport with a shared length prefixed frame codec (`FramedTransport`, `TCPTransport`, `AsyncTransport`); mutual TLS 1.3 transport (`TlsTransport`, `TlsContexts`) and the cluster certificate script; atomic location registry with epoch fencing for migration; per actor processing time metrics (FR12); supervision for migrated actors; automatic migration (`AutoMigrator`, FR11); migration pause time tooling (`BlobActor`, `pause`) and larger frames; Raspberry Pi setup and evaluation; `RemoteRouter` connecting `ActorSystem`s on different nodes through the location registry and transport (Phase 2 feedback); tests for all of these; this README | 9 (12) |
+| Anusha Ravi Kumar | Supervision policies and restart budget; supervision tree with cascades and lifecycle hooks; two phase migration handoff with buffering, forwarding, abort, and in doubt recovery (`MigrationManager`, `HandoffMessage`, `LocalActorHost`); node CLI (`NodeMain`, `NodeShell`); correctness argument; fix for a message loss race found by the crash harness; fix for lost and reordered forwards found by network fault injection (ordered retried outbox, DRAINED fence); supervision and migration tests; per actor `ReentrantLock` so thousands of actors can block at once on virtual threads, with `ManyActorsTest` (Phase 2 feedback) | 9 (12) |
+| Shraavya Kishan Bharadwaj | Threads with locks, channel, and actor implementations of the same workload; seeded workload generator with hot key skew; latency percentiles; deterministic crash injection harness; network fault injection (`ChaosTransport`, `MigrationFaultHarness`, `SequenceRecorder`) that found two protocol bugs; benchmark runner, CLI, and report; GitHub Actions CI; contract, harness, and benchmark tests; `ActorSystemTest` checks of processing, order, depth and dead letters, the two node ping-pong demo, Jackson removal, and the Phase 2 feedback section of this README (Phase 2 feedback) | 9 (12) |

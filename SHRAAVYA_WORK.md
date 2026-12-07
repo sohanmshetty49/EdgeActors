@@ -162,3 +162,26 @@ report as a build artifact (plus the Surefire reports when a test fails).
 51 tests; about 97% instruction and 90% branch coverage for the `baselines`
 and `bench` packages. Stable over repeated runs, including runs pinned to a
 single CPU core.
+
+### Phase 2 feedback: real `ActorSystemTest` checks, a two node demo, and README fixes
+
+Phase 2 feedback asked for three things in my areas: test checks that mean something, a small demo of messages flowing between nodes, and a README that matches the code.
+
+- **`ActorSystemTest` (7 tests).** Three checks asserted `depth >= 0`, which is always true. Each test now checks what the actor actually processed:
+  - one message is processed exactly once, the mailbox is empty after, and there are no dead letters;
+  - 1,000 numbered messages are processed once each, in the order they were sent;
+  - 4 senders sending 250 messages each at the same time: every sender's messages keep their order and none are lost;
+  - while an actor is busy with one message, the 3 messages sent after it show a mailbox depth of exactly 3, and 0 once they are done;
+  - messages to a stopped actor, or to an actor that never existed, are counted as dead letters and never processed.
+
+  The waits poll for the expected count instead of sleeping a fixed time. To check the tests can fail, I changed the mailbox to hand out the newest message first: the three order tests failed, as they should.
+- **`examples/PingPongDemo`.** Two `ActorSystem`s, `edge` and `cloud`, each with its own `LocationRegistry`, transport, and `RemoteRouter` (Sohan's), in one process. The edge node finds `pong` through its registry, sends numbered pings, and the cloud node replies to each one. Every hop is printed, then a summary checks that every reply arrived exactly once and in order, with the router counters and dead letters. `--tcp` uses real sockets on 127.0.0.1 instead of `LocalTransport`; `--count N` sets the number of pings. Exit code 0 means everything arrived in order, 1 means it did not, 2 means bad arguments.
+
+  ```bash
+  mvn -q compile
+  java -cp target/classes com.northeastern.cs5010.examples.PingPongDemo --tcp --count 10
+  ```
+- **`PingPongDemoTest` (6 tests).** Both transports with 20 pings, 500 pings in order, every reply exactly once, the printed hops and summary, the result check itself, and the command line (including bad arguments).
+- **README and `pom.xml`.** Removed the unused `jackson-databind` dependency (nothing imported it). The README now says JSON is not used, says the handoff invariants are tested but not formally verified (a formal model is planned), and has a "Phase 2 Feedback and How We Addressed It" table that maps each comment to its change, commit, and tests. Test counts (256), coverage, and commit counts are updated.
+
+All tests pass, repeatedly and when pinned to a single CPU core.
