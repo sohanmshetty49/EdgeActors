@@ -108,6 +108,18 @@ Before and after, over randomized runs with delays, lost replies and partitions:
 
 Tests: `ReliableForwardingTest` (forwards across a down link are retried in order instead of lost; a client's send still fails visibly; protocol messages do not overtake waiting forwards; an actor moving back gets its sender's messages in order; held messages are released if DRAINED never arrives), with `FlakyLink`, a test transport that fails chosen sends.
 
+### Any number of actors at once (Phase 2 feedback)
+
+Phase 2 feedback: "ActorSystem uses a fixed pool of 10 threads and each runner blocks on take(), so an 11th actor would never run."
+
+- **The pool.** Since Phase 3 every actor runs on its own virtual thread (`Executors.newVirtualThreadPerTaskExecutor()`), with no upper limit. A runner still waits in the mailbox's blocking `take()`, but on a virtual thread that parks only the virtual thread and gives its OS carrier thread back, so an idle actor holds no pool thread.
+- **A second limit found while testing this.** Writing the test for the feedback showed that actors blocked *inside* `receive` (a sleep, I/O, waiting on something) could still only run as many at once as there are CPU cores: 2 on the test machine, 4 on the Pi. `ActorCell` used `synchronized`, and on Java 21 a virtual thread that blocks inside a `synchronized` block stays pinned to its carrier. With actors waiting on each other this could even deadlock. `ActorCell` and `ActorSystem` now use a `ReentrantLock` per actor instead, which a blocked virtual thread releases. The locking rules are unchanged: one actor's lock at a time, never two.
+- **Tests** (`ManyActorsTest`):
+  - the reviewer's case: 10 actors blocked inside receive, and an 11th actor still runs at once;
+  - 2,000 actors blocked inside receive at the same time all get there (before the lock change only 2 of 2,000 did), then all finish;
+  - a new actor runs at once while 500 idle actors wait in `take()`.
+- **One more always-true check removed.** `MigrationManagerTest` asserted `durationMillis() >= 0`; it now checks the reported pause is no longer than the measured time of the call.
+
 ## Correctness argument
 
 ### Handoff invariants

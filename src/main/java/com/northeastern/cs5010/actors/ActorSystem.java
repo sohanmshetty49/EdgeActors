@@ -43,6 +43,11 @@ public class ActorSystem {
     private final Map<String, ActorCell> cells = new ConcurrentHashMap<>();
     /** Live actors by name, so a message from another node can find its recipient. */
     private final Map<String, ActorCell> byName = new ConcurrentHashMap<>();
+    /**
+     * One virtual thread per actor, with no upper limit. A runner blocked
+     * waiting for mail parks its virtual thread instead of holding an OS
+     * thread, so any number of actors can wait at once (see ActorRunner).
+     */
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final String nodeName;
     private final LongSupplier clock;
@@ -146,12 +151,15 @@ public class ActorSystem {
         ActorCell cell = new ActorCell(ref, actorClass, parent, supervision, budget);
         cell.install(instance, this);
         if (parent != null) {
-            synchronized (parent) {
+            parent.lock.lock();
+            try {
                 // Checked under the parent's lock so a stopping parent cannot miss this child.
                 if (parent.stopped) {
                     throw new IllegalStateException("parent is not running: " + parent.ref);
                 }
                 parent.children.add(cell);
+            } finally {
+                parent.lock.unlock();
             }
         }
         cells.put(ref.getId(), cell);
@@ -264,7 +272,8 @@ public class ActorSystem {
 
     /** Swaps in a fresh instance under the cell's lock. Returns a preStart failure, if any. */
     private RuntimeException replaceInstance(ActorCell cell) {
-        synchronized (cell) {
+        cell.lock.lock();
+        try {
             if (cell.stopped) {
                 return null;
             }
@@ -283,6 +292,8 @@ public class ActorSystem {
             } catch (RuntimeException e) {
                 return e;
             }
+        } finally {
+            cell.lock.unlock();
         }
     }
 
@@ -298,12 +309,15 @@ public class ActorSystem {
 
     private void stop(ActorCell cell) {
         List<ActorCell> children;
-        synchronized (cell) {
+        cell.lock.lock();
+        try {
             if (cell.stopped) {
                 return;
             }
             cell.stopped = true;
             children = List.copyOf(cell.children);
+        } finally {
+            cell.lock.unlock();
         }
         for (ActorCell child : children) {
             stop(child);

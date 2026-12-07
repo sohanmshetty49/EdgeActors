@@ -4,6 +4,13 @@ package com.northeastern.cs5010.actors;
  * ActorRunner polls the mailbox and dispatches messages to the actor.
  * Runs on its own virtual thread.
  *
+ * <p>The runner blocks in {@link Mailbox#dequeue()} (a {@code take()}) while
+ * the mailbox is empty. Because it runs on a virtual thread, a blocked take
+ * parks only that virtual thread and gives its carrier OS thread back to the
+ * JVM, so an idle actor holds no pool thread. This replaced the Phase 2 design
+ * of a fixed pool of 10 platform threads, where 10 runners blocked in take()
+ * used up the pool and an 11th actor could never start.
+ *
  * <p>When receive throws, the runner hands the failure to the system's
  * supervision logic and keeps going with the next message, unless the
  * supervisor stopped the actor.

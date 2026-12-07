@@ -34,11 +34,15 @@ class MigrationManagerTest {
             for (int i = 1; i <= 100; i++) {
                 pi.manager.send("c", Integer.toString(i));
             }
+            long before = System.nanoTime();
             Result r = pi.manager.migrate("c", "cloud");
+            long wallMillis = (System.nanoTime() - before) / 1_000_000;
 
             assertEquals(Outcome.COMMITTED, r.outcome(), r.reason());
             assertTrue(r.committed());
-            assertTrue(r.durationMillis() >= 0);
+            // The reported pause must be a real measurement of this call, not just non-negative.
+            assertTrue(r.durationMillis() <= wallMillis + 1,
+                "reported " + r.durationMillis() + " ms but the call took " + wallMillis + " ms");
             cloud.awaitCount("c", 100);
             LocalCluster.assertInvariants(cloud.counter("c"), 100);
             assertFalse(pi.host.hosts("c"), "single live location");
