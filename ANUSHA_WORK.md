@@ -90,7 +90,7 @@ Every request carries a `requestId` and every reply echoes it, so a late reply t
 
 ### Reliable, ordered forwarding (fix found by network fault injection)
 
-Shravya's network fault injection (`MigrationFaultHarness`) found two bugs in the handoff protocol:
+Shraavya's network fault injection (`MigrationFaultHarness`) found two bugs in the handoff protocol:
 1. **Loss during a partition.** When the old node could not forward a message because the link was down, the message was dropped and only logged. The sender never knew.
 2. **Reordering when an actor moves back toward its sender.** Messages sent before the move travel through the old node and could arrive after newer messages delivered directly.
 
@@ -164,3 +164,15 @@ Phase 4 ran 200 randomized migrations per fault mix, as Phase 1 asked, instead o
 | After the fix, 2 sets (different seeds) | 0 | 0 | 0 | 0 |
 
 The gap is only a few instructions wide, so no unit test can force it without a test hook in the protocol; the randomized runs above are the check. All 256 tests pass.
+
+## Phase 5
+
+### Per-sender sequence numbers: planned in Phase 1, not added
+
+Phase 1 planned that every message would carry a sequence number per sender, checked at the destination to drop duplicates and detect gaps. We did not add them, and this is a scope change, not a missing fix:
+
+- **Duplicates are already prevented by the protocol.** The I2 argument above shows that each message is delivered from exactly one place: the old instance, the buffer carried once inside COMMIT (a retried COMMIT for an epoch already passed is acknowledged but not applied), or the ordered outbox after the move.
+- **Order is already kept.** Each pair of nodes uses one ordered stream, the mailbox is FIFO, and the DRAINED fence holds newer messages until the old node has forwarded everything (see "Order" above).
+- **The measurements agree.** Every migration test checks count, sum and order of numbered messages. The randomized fault runs had 0 duplicates in 540,000 messages before the D-08 fix and 0 duplicates and 0 out of order in 360,000 messages after it.
+
+What sequence numbers would add is a second check at the destination that does not depend on this argument, for example if a future change to forwarding broke it. The tests above would catch such a change in the cases they run; sequence numbers would also catch it in production. Adding them means a counter per sender on every node and a last seen number per sender and actor at the destination, carried across a migration in the snapshot. This is listed under "Scope and Design Changes" in the README.
