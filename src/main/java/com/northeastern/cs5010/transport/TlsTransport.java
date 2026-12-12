@@ -33,6 +33,7 @@ public class TlsTransport extends FramedTransport {
     private final int port;
     private final SSLContext context;
     private final Map<String, SSLSocket> outbound = new ConcurrentHashMap<>();
+    private final ReconnectBackoff backoff = new ReconnectBackoff();
     private final Set<Socket> inbound = ConcurrentHashMap.newKeySet();
     private volatile boolean running;
     private SSLServerSocket server;
@@ -117,16 +118,25 @@ public class TlsTransport extends FramedTransport {
         if (existing != null && !existing.isClosed()) {
             return existing;
         }
+        backoff.checkAllowed(destination);
         HostPort target = parseAddress(destination);
-        SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(target.host(), target.port());
+        SSLSocket socket;
+        try {
+            socket = (SSLSocket) context.getSocketFactory().createSocket(target.host(), target.port());
+        } catch (IOException e) {
+            backoff.failed(destination);
+            throw e;
+        }
         socket.setEnabledProtocols(PROTOCOLS);
         try {
             // Handshake now so an untrusted peer is reported to the caller of send().
             socket.startHandshake();
         } catch (IOException e) {
             socket.close();
+            backoff.failed(destination);
             throw e;
         }
+        backoff.succeeded(destination);
         outbound.put(destination, socket);
         return socket;
     }

@@ -24,6 +24,7 @@ public class TCPTransport extends FramedTransport {
 
     private final int port;
     private final Map<String, SocketChannel> outbound = new ConcurrentHashMap<>();
+    private final ReconnectBackoff backoff = new ReconnectBackoff();
     private volatile boolean running;
     private Selector selector;
     private ServerSocketChannel server;
@@ -162,8 +163,16 @@ public class TCPTransport extends FramedTransport {
         if (existing != null && existing.isOpen()) {
             return existing;
         }
+        backoff.checkAllowed(destination);
         HostPort target = parseAddress(destination);
-        SocketChannel ch = SocketChannel.open(new InetSocketAddress(target.host(), target.port()));
+        SocketChannel ch;
+        try {
+            ch = SocketChannel.open(new InetSocketAddress(target.host(), target.port()));
+        } catch (IOException e) {
+            backoff.failed(destination);
+            throw e;
+        }
+        backoff.succeeded(destination);
         outbound.put(destination, ch);
         return ch;
     }

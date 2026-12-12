@@ -25,6 +25,7 @@ EdgeActors/
                   ActorRunner, ActorCell, Supervision, RestartBudget, EscalatedFailure
     transport/    Transport and registry: Transport, AsyncTransport, LocalTransport,
                   FramedTransport (frame codec), TCPTransport, TlsTransport, TlsContexts, LocationRegistry,
+                  ReconnectBackoff (waits longer after each failed connection),
                   RemoteRouter (connects ActorSystems on different nodes)
     migration/    Migration manager: MigrationManager (handoff protocol), HandoffMessage, ActorHost,
                   LocalActorHost (supervised host), MigratableActor, CounterActor, BlobActor,
@@ -238,7 +239,7 @@ The other thread pools in the code are not actor runners: `MigrationManager` and
 ## Testing
 
 - **Unit tests:** JUnit 5, 138 tests for the actor core, supervision, many actors at once, and per actor metrics (`ActorSystemTest`, `SupervisionTest`, `ManyActorsTest`, `ProcessingMetricsTest`), frame codec and registry (`FramedTransportTest`, `LargeFrameTest`, `LocationRegistryTest`, `LocationRegistryMigrationTest`, `LocalTransportTest`), handoff messages, hosts and host supervision (`HandoffMessageTest`, `LocalActorHostTest`, `HostSupervisionTest`, `ActorMetricsTest`, `CounterActorTest`, `NodeConfigTest`, `NodeMainTest`), the three baselines (a shared contract test for each model), and the workload generator, percentiles, and benchmark runner.
-- **Integration tests:** 118 tests that run whole workflows across nodes:
+- **Integration tests:** 125 tests that run whole workflows across nodes:
   - `RemoteRouterTest` (14): two `ActorSystem`s exchanging messages through the location registry, over `LocalTransport` and over TCP
   - `PingPongDemoTest` (6): the two node demo over both transports, every reply once and in order
   - `MigrationManagerTest` (24): migration over TCP while messages keep arriving, chained forwarding, unreachable destination (UC1 flow A1), lost replies with abort or in doubt recovery (flow A2), duplicate PREPARE
@@ -247,24 +248,25 @@ The other thread pools in the code are not actor runners: `MigrationManager` and
   - `NetworkFaultTest` (7): randomized live migrations under delay, lost protocol messages, and partitions, checking no loss, no duplicates, order, and one live copy
   - `PauseTimeTest` (4): a 1 MB actor migrating over TCP and the `pause` command
   - `TCPTransportTest` and `TlsTransportTest` (26): real sockets, reconnects, untrusted peers
+  - `ReconnectBackoffTest` (7): the wait after failed connections doubles up to 2 s and resets on success; over real TCP a sender reaches a receiver that starts late
   - `NodeShellTest` (9): the node CLI
   - `FaultInjectionHarnessTest` (7): supervised workers under injected crashes with no lost jobs
   - `BenchmarkMainTest` (6): the full benchmark run
 - **Coverage:** about 96% of instructions and 91% of branches (JaCoCo). By package: transport 97%, migration 96%, actors 93%, baselines 94%, bench 97%, examples 95%.
-- All 256 tests pass with `mvn clean test`, and GitHub Actions runs them on every push.
+- All 263 tests pass with `mvn clean test`, and GitHub Actions runs them on every push.
 - **Phase 4 QA document:** [`docs/Phase4_QA_Documentation.pdf`](docs/Phase4_QA_Documentation.pdf) lists all 50 documented tests with their requirement, expected and observed results, and status, plus the defects found, coverage, and a summary.
 - **Correctness:** the handoff invariants are argued in `ANUSHA_WORK.md` and checked by the tests and fault runs above. They are not formally verified; a formal model is planned (see "Phase 2 Feedback").
 - **Fault runs:** 200 randomized runs per fault mix (delay, lost protocol messages, partitions), as Phase 1 planned; Phase 3 had used 50. On Linux, 1,800 runs found a rare reordering that 50 runs had missed: 5 of 540,000 messages out of order after an actor moved back to its old node. It is fixed in `MigrationManager` (D-08), and 1,200 runs after the fix had 0 lost, 0 duplicated, 0 out of order, and never two live copies. On the Raspberry Pi, 150 runs had no violations. Details are in `SHRAAVYA_WORK.md`.
 
 ```bash
 mvn clean test                                   # all tests and the JaCoCo report
-mvn test -Dtest='MigrationManagerTest,ReliableForwardingTest,AutoMigratorTest,NetworkFaultTest,PauseTimeTest,TCPTransportTest,TlsTransportTest,NodeShellTest,FaultInjectionHarnessTest,BenchmarkMainTest,RemoteRouterTest,PingPongDemoTest'   # integration tests only
+mvn test -Dtest='MigrationManagerTest,ReliableForwardingTest,AutoMigratorTest,NetworkFaultTest,PauseTimeTest,TCPTransportTest,TlsTransportTest,ReconnectBackoffTest,NodeShellTest,FaultInjectionHarnessTest,BenchmarkMainTest,RemoteRouterTest,PingPongDemoTest'   # integration tests only
 mvn test -Dtest='SupervisionTest'                # one suite
 ```
 
 ## Known Issues
 
-- The Raspberry Pi results (full test suite, benchmarks, migration pause time for 1 KB, 100 KB and 1 MB over Wi-Fi, and manual and automatic migration to a laptop) are in `SOHAN_WORK.md` under "Pi evaluation". The randomized network fault runs put both nodes on one machine (a Linux machine or the Pi), not on two machines.
+- The Raspberry Pi results (full test suite, benchmarks, migration pause time for 1 KB, 100 KB and 1 MB over Wi-Fi, and manual and automatic migration to a laptop) are in `SOHAN_WORK.md` under "Pi evaluation", and a migration from the Pi to the laptop over mutual TLS (all 2,000 messages once and in order, 1 MB pause mean 148 ms) is under "Phase 5". The randomized network fault runs put both nodes on one machine (a Linux machine or the Pi), not on two machines.
 - The fault injection covers actor crashes, message delay, lost protocol messages, and partitions. A whole node crashing in the middle of a handoff is not injected yet.
 - If the old node never sends DRAINED (for example it crashed), the new node releases the messages it holds after the drain timeout (10 s), so order is only guaranteed while the old node is alive.
 - While a link is down, forwarded messages wait in memory on the sending node; they are not persisted and are lost if that node stops.

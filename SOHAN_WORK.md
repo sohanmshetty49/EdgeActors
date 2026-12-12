@@ -137,7 +137,7 @@ java -cp target/classes com.northeastern.cs5010.bench.BenchmarkMain --faults --n
 |---|---:|---:|---:|---:|---|
 | Raspberry Pi 4 | 9,127,158 | 678,486 | 547,584 | 298.1 | Yes: 150 runs (50 per fault mix), 45,000 messages, 0 lost, 0 duplicated, 0 out of order, never two live copies |
 
-All three models gave the correct totals. Crash injection on the Pi (4 workers, 100,000 jobs per row): 0 lost and 0 duplicates at every crash rate; with a budget of 3 restarts per 60 s all 4 workers stopped and the remaining 99,730 jobs were reported as dead letters. The Mac benchmark was not run.
+All three models gave the correct totals. Crash injection on the Pi (4 workers, 100,000 jobs per row): 0 lost and 0 duplicates at every crash rate; with a budget of 3 restarts per 60 s all 4 workers stopped and the remaining 99,730 jobs were reported as dead letters. The Mac was not part of this benchmark run; the load sweep on both machines is in `SHRAAVYA_WORK.md`.
 
 **3. Migration pause time, Pi to laptop** (both nodes running `NodeMain`, at the `pi>` prompt)
 
@@ -166,3 +166,36 @@ Automatic: start the Pi node with `--auto-migrate mac --auto-cpu 0.8`, `spawn c`
 | Manual migration, Pi to Mac | `send c 1000`, `migrate c mac` (COMMITTED in 57 ms), `send c 1000`; on the Mac: `location=mac epoch=1 status=ACTIVE count=2000 sum=2001000 outOfOrder=0` |
 | Automatic migration on CPU load (`--auto-cpu 0.8`) | With all 4 Pi cores loaded, the Pi logged `auto-migrating c to mac: CPU load 100% reached 80%` and `COMMITTED in 112 ms` with no command typed; 2,000 messages sent afterwards reached the actor on the Mac in order (`count=2000 outOfOrder=0`) |
 | Automatic migration on mailbox depth (`--auto-depth 20`, CPU check off) | `send c 1000` kept the actor on the Pi; during `send c 200000` the Pi logged `auto-migrating c to mac: mailbox depth 366 reached 20` and `COMMITTED in 1828 ms`; on the Mac: `count=201000 sum=20200600500 outOfOrder=0`, so messages sent before, during and after the move all arrived once and in order |
+
+## Phase 5
+
+### Reconnect with backoff (Phase 1 SRS)
+
+Phase 1 planned that a node retries a lost connection with backoff instead of trying again on every send. Before this change, every send to an unreachable node opened a new connection attempt, so a sender in a loop kept hammering a node that was down.
+
+`ReconnectBackoff` keeps a failure count per destination. After a failed connection attempt, the next attempt to that destination is allowed only after a delay of 100 ms, doubling with each further failure (100, 200, 400, 800, 1600 ms) up to a cap of 2 s. A send inside the waiting time fails at once with `BackingOffException` (an `IOException`), so callers handle it the same way as any other unreachable node. A successful connection resets the count. Each destination has its own count, so one node being down does not slow sends to the others.
+
+`TCPTransport` and `TlsTransport` both use it in `connectionTo()`: TCP counts a failed `connect`, and TLS counts a failed connect or a failed handshake. Nothing else changes: the ordered outbox in `MigrationManager` already retries forwards every 100 ms, and those retries now go through the same backoff.
+
+Tests (`ReconnectBackoffTest`, 7): the delay schedule and the cap; a new destination is allowed at once; a failure makes the next attempt wait; each further failure doubles the wait; a success resets it; destinations are independent; and over real TCP, a send to a port with no listener fails, the next send is refused by the backoff, and once a receiver starts on that port the sender gets through and the message arrives. All 263 tests pass.
+
+### Migration over mutual TLS on real hardware
+
+Run on December 11, 2026, Raspberry Pi 4 (Java 21.0.13.1, 4 cores) to MacBook Air (Java 21.0.2, 10 cores) on the same home Wi-Fi, both nodes started with `--tls` and their own keystore from `scripts/gen-cluster-certs.sh` (the password is read from `EDGE_TLS_PASSWORD`, not typed on the command line). The code was the Phase 4 commit plus the reconnect backoff above.
+
+```bash
+scripts/gen-cluster-certs.sh certs "$EDGE_TLS_PASSWORD" pi mac      # on the Mac; certs/pi.p12 copied to the Pi
+# Pi:  NodeMain --name pi  --port 9100 --peer mac=<mac ip>:9100 --tls certs/pi.p12
+# Mac: NodeMain --name mac --port 9100 --peer pi=<pi ip>:9100  --tls certs/mac.p12
+```
+
+Both nodes printed `listening on port 9100 with mutual TLS`. At the `pi>` prompt: `spawn c`, `send c 1000`, `migrate c mac`, `send c 1000`, `pause mac 1048576 5`; then `status c` on the Mac.
+
+| Step | Result |
+|---|---|
+| `migrate c mac` | COMMITTED in 766 ms |
+| `status c` on the Mac | `location=mac epoch=1 status=ACTIVE count=2000 sum=2001000 outOfOrder=0`: all 2,000 messages, each once (the sum of 1 to 2000 is 2,001,000) and in order |
+| `pause mac 1048576 5` (1 MB of state) | mean 147.99 ms, std dev 20.63 ms, min 134.37 ms, max 184.10 ms, 5 of 5 committed |
+
+The 1 MB pause over mutual TLS is in the same range as over plain TCP in the Phase 4 run (mean 165.69 ms, std dev 24.49 ms), both over Wi-Fi.
+
