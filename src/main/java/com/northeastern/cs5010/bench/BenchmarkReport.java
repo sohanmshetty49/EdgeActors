@@ -28,6 +28,19 @@ public final class BenchmarkReport {
         return out.toString();
     }
 
+    /** One row per client count and model, for the load sweep. */
+    public static String sweepMarkdown(List<BenchmarkResult> results) {
+        StringBuilder out = new StringBuilder()
+            .append("| Clients | Model | Ops | Throughput (ops/s) | Read p50 (us) | Read p99 (us) | Correct |\n")
+            .append("|---:|---|---:|---:|---:|---:|---|\n");
+        for (BenchmarkResult r : results) {
+            out.append(String.format(Locale.ROOT, "| %d | %s | %d | %.0f | %.1f | %.1f | %s |%n",
+                r.spec().clients(), r.model(), r.operations(), r.throughputOpsPerSec(),
+                r.readP50Micros(), r.readP99Micros(), r.correct() ? "yes" : "NO"));
+        }
+        return out.toString();
+    }
+
     public static String csv(List<BenchmarkResult> results) {
         StringBuilder out = new StringBuilder(
             "model,clients,ops_per_client,keys,read_ratio,operations,elapsed_ms,throughput_ops_s,read_p50_us,read_p95_us,read_p99_us,correct\n");

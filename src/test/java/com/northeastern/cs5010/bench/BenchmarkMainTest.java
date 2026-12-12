@@ -55,6 +55,34 @@ class BenchmarkMainTest {
     }
 
     @Test
+    void loadSweepRunsEveryModelAtEachClientCountAndWritesOneCsvRowEach() throws Exception {
+        Path csv = Files.createTempFile("sweep", ".csv");
+        String out = run("--ops", "300", "--keys", "50", "--shards", "2", "--warmup", "0", "--repeat", "1",
+            "--load-sweep", "1,2,4", "--csv", csv.toString());
+        assertTrue(out.contains("Load sweep: clients [1, 2, 4], 300 ops per client"), out);
+        assertTrue(out.contains("| Clients | Model |"), out);
+        for (int clients : new int[] {1, 2, 4}) {
+            for (String model : BenchmarkMain.MODELS) {
+                assertTrue(out.contains("| " + clients + " | " + model + " | " + (clients * 300) + " |"), out);
+            }
+        }
+        assertFalse(out.contains("| NO |"), "every model stays correct at every load");
+        List<String> lines = Files.readAllLines(csv);
+        assertEquals(1 + 3 * 3, lines.size(), "header plus one row per model and client count");
+        assertTrue(lines.get(1).startsWith("threads+locks,1,300,"), lines.get(1));
+        assertTrue(lines.get(9).startsWith("actors,4,300,"), lines.get(9));
+    }
+
+    @Test
+    void loadSweepRejectsBadClientCounts() throws Exception {
+        for (String[] args : new String[][] {{"--load-sweep", "1,0"}, {"--load-sweep", "a"}, {"--load-sweep"}}) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            assertEquals(2, BenchmarkMain.run(args, new PrintStream(bytes, true, StandardCharsets.UTF_8)),
+                String.join(" ", args));
+        }
+    }
+
+    @Test
     void unknownModelIsRejected() {
         assertThrows(IllegalArgumentException.class, () -> BenchmarkMain.create("goroutines", 10, 1));
     }

@@ -39,6 +39,8 @@ EdgeActors/
   src/test/java/com/northeastern/cs5010/
     actors/  transport/  migration/  baselines/  bench/  examples/
   scripts/gen-cluster-certs.sh    creates the cluster CA and one TLS keystore per node
+  scripts/plot_benchmarks.py      plots load sweep CSVs (throughput and read p99 against clients)
+  docs/plots/                     load sweep charts and raw CSVs from the Raspberry Pi and a MacBook Air
   .github/workflows/ci.yml        builds and tests every push on Java 21
   SOHAN_WORK.md  ANUSHA_WORK.md  SHRAAVYA_WORK.md
   pom.xml
@@ -173,6 +175,15 @@ java -cp target/classes com.northeastern.cs5010.bench.BenchmarkMain --faults --n
 
 This runs the same workload on threads with locks, channels, and actors, prints throughput and read latency (p50, p95, p99), and checks that no update was lost. `--faults` adds actor crash injection under supervision, and `--net-faults N` runs N randomized live migrations per row under message delay, lost protocol messages, and network partitions, checking all three invariants on every run. All options are in `SHRAAVYA_WORK.md`.
 
+To measure the three models under increasing load and plot the results (needs Python 3 with matplotlib):
+
+```bash
+java -cp target/classes com.northeastern.cs5010.bench.BenchmarkMain --load-sweep 1,2,4,8,16 --csv results-pi.csv
+python3 scripts/plot_benchmarks.py results-pi.csv:Pi results-mac.csv:Mac --out docs/plots
+```
+
+The charts from the Raspberry Pi and a MacBook Air are in `docs/plots/`, with the numbers in `SHRAAVYA_WORK.md` under "Phase 5". Threads with locks is fastest at every load; actors and channels gain throughput as clients are added, and on the Pi actor read p99 grows from 110 us at 4 clients to 821 us at 16.
+
 ## Feature Status
 
 | Functional Requirement (from Phase 1) | Status | Where to Find It |
@@ -239,7 +250,7 @@ The other thread pools in the code are not actor runners: `MigrationManager` and
 ## Testing
 
 - **Unit tests:** JUnit 5, 138 tests for the actor core, supervision, many actors at once, and per actor metrics (`ActorSystemTest`, `SupervisionTest`, `ManyActorsTest`, `ProcessingMetricsTest`), frame codec and registry (`FramedTransportTest`, `LargeFrameTest`, `LocationRegistryTest`, `LocationRegistryMigrationTest`, `LocalTransportTest`), handoff messages, hosts and host supervision (`HandoffMessageTest`, `LocalActorHostTest`, `HostSupervisionTest`, `ActorMetricsTest`, `CounterActorTest`, `NodeConfigTest`, `NodeMainTest`), the three baselines (a shared contract test for each model), and the workload generator, percentiles, and benchmark runner.
-- **Integration tests:** 125 tests that run whole workflows across nodes:
+- **Integration tests:** 127 tests that run whole workflows across nodes:
   - `RemoteRouterTest` (14): two `ActorSystem`s exchanging messages through the location registry, over `LocalTransport` and over TCP
   - `PingPongDemoTest` (6): the two node demo over both transports, every reply once and in order
   - `MigrationManagerTest` (24): migration over TCP while messages keep arriving, chained forwarding, unreachable destination (UC1 flow A1), lost replies with abort or in doubt recovery (flow A2), duplicate PREPARE
@@ -251,9 +262,9 @@ The other thread pools in the code are not actor runners: `MigrationManager` and
   - `ReconnectBackoffTest` (7): the wait after failed connections doubles up to 2 s and resets on success; over real TCP a sender reaches a receiver that starts late
   - `NodeShellTest` (9): the node CLI
   - `FaultInjectionHarnessTest` (7): supervised workers under injected crashes with no lost jobs
-  - `BenchmarkMainTest` (6): the full benchmark run
+  - `BenchmarkMainTest` (8): the full benchmark run and the load sweep
 - **Coverage:** about 96% of instructions and 91% of branches (JaCoCo). By package: transport 97%, migration 96%, actors 93%, baselines 94%, bench 97%, examples 95%.
-- All 263 tests pass with `mvn clean test`, and GitHub Actions runs them on every push.
+- All 265 tests pass with `mvn clean test`, and GitHub Actions runs them on every push.
 - **Phase 4 QA document:** [`docs/Phase4_QA_Documentation.pdf`](docs/Phase4_QA_Documentation.pdf) lists all 50 documented tests with their requirement, expected and observed results, and status, plus the defects found, coverage, and a summary.
 - **Correctness:** the handoff invariants are argued in `ANUSHA_WORK.md` and checked by the tests and fault runs above. They are not formally verified; a formal model is planned (see "Phase 2 Feedback").
 - **Fault runs:** 200 randomized runs per fault mix (delay, lost protocol messages, partitions), as Phase 1 planned; Phase 3 had used 50. On Linux, 1,800 runs found a rare reordering that 50 runs had missed: 5 of 540,000 messages out of order after an actor moved back to its old node. It is fixed in `MigrationManager` (D-08), and 1,200 runs after the fix had 0 lost, 0 duplicated, 0 out of order, and never two live copies. On the Raspberry Pi, 150 runs had no violations. Details are in `SHRAAVYA_WORK.md`.

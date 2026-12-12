@@ -23,12 +23,18 @@ import java.util.List;
  * java -cp target/edge-actors-0.1.0.jar com.northeastern.cs5010.bench.BenchmarkMain \
  *      --clients 4 --ops 50000 --keys 1000 --read-ratio 0.1 --faults --csv results.csv
  * </pre>
+ *
+ * <p>{@code --load-sweep 1,2,4,8,16} runs the comparison once per client count
+ * instead of only at {@code --clients}, with the same operations per client, so
+ * the total load grows step by step. The table and the CSV then hold one row per
+ * model and client count, which {@code scripts/plot_benchmarks.py} turns into
+ * throughput and latency plots.
  */
 public final class BenchmarkMain {
 
     static final String USAGE = "usage: BenchmarkMain [--clients N] [--ops N] [--keys N] [--shards N]"
         + " [--read-ratio R] [--hot KEYS:TRAFFIC] [--seed N] [--warmup N] [--repeat N]"
-        + " [--csv FILE] [--faults] [--fault-jobs N] [--net-faults RUNS]";
+        + " [--csv FILE] [--load-sweep N,N,...] [--faults] [--fault-jobs N] [--net-faults RUNS]";
 
     /** Messages per randomized migration run under network faults. */
     static final int NET_FAULT_MESSAGES = 300;
@@ -63,19 +69,19 @@ public final class BenchmarkMain {
             options.warmup(), options.repeat());
 
         List<BenchmarkResult> results = new ArrayList<>();
-        for (String model : MODELS) {
-            List<BenchmarkResult> measured = new ArrayList<>();
-            for (int i = 0; i < options.warmup() + options.repeat(); i++) {
-                try (CounterService service = create(model, spec.keys(), options.shards())) {
-                    BenchmarkResult r = BenchmarkRunner.run(service, spec);
-                    if (i >= options.warmup()) {
-                        measured.add(r);
-                    }
-                }
+        if (options.loadSweep().isEmpty()) {
+            results.addAll(measureAll(spec, options));
+            out.println(BenchmarkReport.markdown(results));
+        } else {
+            out.println("Load sweep: clients " + options.loadSweep() + ", " + spec.opsPerClient()
+                + " ops per client (total load grows with the number of clients)");
+            for (int clients : options.loadSweep()) {
+                WorkloadSpec step = new WorkloadSpec(clients, spec.opsPerClient(), spec.keys(), spec.readRatio(),
+                    spec.hotKeyFraction(), spec.hotTrafficFraction(), spec.seed());
+                results.addAll(measureAll(step, options));
             }
-            results.add(median(measured));
+            out.println(BenchmarkReport.sweepMarkdown(results));
         }
-        out.println(BenchmarkReport.markdown(results));
         if (options.csv() != null) {
             Files.writeString(options.csv(), BenchmarkReport.csv(results));
             out.println("CSV written to " + options.csv());
@@ -114,6 +120,24 @@ public final class BenchmarkMain {
         return 0;
     }
 
+    /** Runs every model on one workload: warmup runs, then the median of the measured runs. */
+    static List<BenchmarkResult> measureAll(WorkloadSpec spec, Options options) throws Exception {
+        List<BenchmarkResult> results = new ArrayList<>();
+        for (String model : MODELS) {
+            List<BenchmarkResult> measured = new ArrayList<>();
+            for (int i = 0; i < options.warmup() + options.repeat(); i++) {
+                try (CounterService service = create(model, spec.keys(), options.shards())) {
+                    BenchmarkResult r = BenchmarkRunner.run(service, spec);
+                    if (i >= options.warmup()) {
+                        measured.add(r);
+                    }
+                }
+            }
+            results.add(median(measured));
+        }
+        return results;
+    }
+
     static CounterService create(String model, int keys, int shards) {
         return switch (model) {
             case "threads+locks" -> new LockedCounterService(keys, shards);
@@ -130,7 +154,7 @@ public final class BenchmarkMain {
     }
 
     record Options(WorkloadSpec spec, int shards, int warmup, int repeat, Path csv, boolean faults,
-                   long faultJobs, int netFaultRuns) {
+                   long faultJobs, int netFaultRuns, List<Integer> loadSweep) {
 
         static Options parse(String[] args) {
             int clients = 4;
@@ -147,6 +171,7 @@ public final class BenchmarkMain {
             boolean faults = false;
             long faultJobs = 100_000;
             int netFaultRuns = 0;
+            List<Integer> loadSweep = new ArrayList<>();
             for (int i = 0; i < args.length; i++) {
                 String flag = args[i];
                 switch (flag) {
@@ -170,6 +195,16 @@ public final class BenchmarkMain {
                     case "--faults" -> faults = true;
                     case "--fault-jobs" -> faultJobs = Long.parseLong(value(args, ++i, flag));
                     case "--net-faults" -> netFaultRuns = Integer.parseInt(value(args, ++i, flag));
+                    case "--load-sweep" -> {
+                        loadSweep.clear();
+                        for (String part : value(args, ++i, flag).split(",")) {
+                            int n = Integer.parseInt(part.trim());
+                            if (n < 1) {
+                                throw new IllegalArgumentException("--load-sweep client counts must be at least 1");
+                            }
+                            loadSweep.add(n);
+                        }
+                    }
                     default -> throw new IllegalArgumentException("unknown option " + flag);
                 }
             }
@@ -178,7 +213,8 @@ public final class BenchmarkMain {
                     "shards and repeat must be at least 1; warmup, fault jobs and net fault runs at least 0");
             }
             WorkloadSpec spec = new WorkloadSpec(clients, ops, keys, readRatio, hotKeys, hotTraffic, seed);
-            return new Options(spec, shards, warmup, repeat, csv, faults, faultJobs, netFaultRuns);
+            return new Options(spec, shards, warmup, repeat, csv, faults, faultJobs, netFaultRuns,
+                List.copyOf(loadSweep));
         }
 
         private static String value(String[] args, int index, String flag) {

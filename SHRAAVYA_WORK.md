@@ -199,3 +199,55 @@ Phase 1 planned 200 randomized migration runs per fault mix; Phase 3 ran 50. Run
 The out of order messages came from a gap in `MigrationManager.send()` and `onForward()`: an actor moving back to its old node could let an older message arrive after newer ones. Anusha fixed it (D-08, `ANUSHA_WORK.md`). At about one message in 100,000, 50 runs per mix were too few to show it, which is why Phase 1 asked for 200.
 
 The README now has a short code example ("Writing an actor"): a complete 19 line program that defines an actor, starts a system, and sends it messages, for the Phase 1 usability requirement (under 30 lines, following the README).
+
+## Phase 5
+
+### Load sweep and result plots (Phase 1 SRS)
+
+Phase 1 planned to measure the three models under increasing load and to plot the results from the benchmark CSV. `BenchmarkMain --load-sweep 1,2,4,8,16` runs the whole comparison once per client count, with the same operations per client, so the total load grows with the number of clients. It prints one table with a row per client count and model, and `--csv` writes every row (the CSV already has a `clients` column). Without `--load-sweep` the benchmark runs exactly as before. Each client count must be at least 1.
+
+`scripts/plot_benchmarks.py` reads one CSV per machine and draws two charts with one panel per machine and one line per model: throughput against client threads, and read latency p99 against client threads (both on log scales). It needs matplotlib.
+
+```bash
+java -cp target/classes com.northeastern.cs5010.bench.BenchmarkMain --load-sweep 1,2,4,8,16 --csv results-pi.csv
+python3 scripts/plot_benchmarks.py results-pi.csv:"Raspberry Pi (4 cores)" results-mac.csv:"MacBook Air (10 cores)" --out docs/plots
+```
+
+Tests (`BenchmarkMainTest`, 2 new): a sweep over 1, 2 and 4 clients runs every model at each count and writes one CSV row each (9 rows and a header); a client count of 0, a non-number, or a missing list is rejected. All 265 tests pass.
+
+### Results: Raspberry Pi and MacBook Air
+
+Run on December 11, 2026 with the defaults (50,000 operations per client, 1,000 keys, read ratio 0.1, seed 42, shards = cores, 1 warm-up and 3 measured runs per model, median reported). Raspberry Pi 4: Linux aarch64, 4 cores, Java 21.0.13.1. MacBook Air: macOS aarch64, 10 cores, Java 21.0.2. Every one of the 30 rows gave the correct totals. The raw CSVs are `docs/plots/sweep-pi.csv` and `docs/plots/sweep-mac.csv`.
+
+![Throughput as load grows](docs/plots/throughput_vs_clients.png)
+
+![Read latency p99 as load grows](docs/plots/read_p99_vs_clients.png)
+
+Throughput (operations per second):
+
+| Clients | Pi: threads+locks | Pi: channels | Pi: actors | Mac: threads+locks | Mac: channels | Mac: actors |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 4,843,374 | 203,197 | 203,516 | 108,313,025 * | 540,489 | 845,422 |
+| 2 | 6,562,277 | 573,275 | 595,764 | 23,927,979 | 774,289 | 940,511 |
+| 4 | 10,557,124 | 1,068,698 | 900,328 | 26,160,889 | 923,060 | 1,263,579 |
+| 8 | 9,226,459 | 1,458,340 | 1,113,604 | 25,709,970 | 1,465,947 | 2,875,122 |
+| 16 | 8,873,561 | 1,645,598 | 1,227,724 | 20,689,031 | 2,627,210 | 3,696,320 |
+
+Read latency p99 (microseconds):
+
+| Clients | Pi: threads+locks | Pi: channels | Pi: actors | Mac: threads+locks | Mac: channels | Mac: actors |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0.4 | 52.2 | 87.4 | 0.0 * | 22.0 | 21.8 |
+| 2 | 1.2 | 46.2 | 59.1 | 0.4 | 29.9 | 29.1 |
+| 4 | 1.8 | 58.5 | 109.8 | 0.9 | 39.5 | 41.0 |
+| 8 | 0.7 | 113.7 | 254.8 | 7.3 | 75.0 | 40.1 |
+| 16 | 0.6 | 220.1 | 821.1 | 30.2 | 106.0 | 127.3 |
+
+\* The Mac threads+locks run with 1 client finished in 0.5 ms, too short to time reliably, and its p99 is below the timer's 0.1 us resolution, so this point is left out of the latency chart.
+
+What the sweep shows:
+- **Threads with locks is fastest at every load on both machines**, by about 5x to 31x in throughput (leaving out the 1 client Mac point), because each operation is a short lock and a map update with no message passing. Its latency stays under 2 us on the Pi.
+- **Actors and channels scale with clients.** On the Pi, actor throughput grows from 203,516 ops/s at 1 client to 1,227,724 at 16; on the Mac from 845,422 to 3,696,320. Channels grow from 203,197 to 1,645,598 on the Pi and from 540,489 to 2,627,210 on the Mac.
+- **Past the Pi's 4 cores, actors gain little throughput and pay in latency.** From 4 to 16 clients actor throughput on the Pi rises 36% (900,328 to 1,227,724) while read p99 rises from 109.8 us to 821.1 us, with more clients sharing the same 4 shards. On the Mac, with 10 cores and 10 shards, actors keep scaling to 16 clients and p99 stays at 127.3 us.
+- **On the Mac, actors are ahead of channels at every load** (3,696,320 vs 2,627,210 ops/s at 16). On the Pi the two are level at 1 and 2 clients, and channels are ahead from 4 clients up (1,645,598 vs 1,227,724 at 16).
+
