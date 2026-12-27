@@ -166,6 +166,29 @@ To let the Pi offload actors on its own when it is overloaded (FR11), add to the
 
 It migrates the busiest actor when a mailbox reaches 100 messages or CPU load reaches 80%, at most once every 10 seconds.
 
+### Live telemetry with ThingSpeak
+
+A node can send its readings to a [ThingSpeak](https://thingspeak.mathworks.com) channel every 15 seconds, so the Pi's health and its actors' activity can be watched live and analysed in MATLAB. Create a channel with these eight fields, then put its write key in an environment variable (it is never passed on the command line or committed):
+
+| Field | Reading |
+|---|---|
+| 1 | CPU temperature (°C) |
+| 2 | CPU load (%) |
+| 3 | Memory used (%) |
+| 4 | Temperature health code: 0 OK (below 60 °C), 1 warm (60 to 80 °C), 2 hot (80 °C and above) |
+| 5 | Deepest mailbox depth |
+| 6 | Actors hosted on this node |
+| 7 | Migrations committed |
+| 8 | Messages processed per second |
+
+```bash
+export THINGSPEAK_WRITE_KEY=<channel write key>
+java -cp target/edge-actors-0.1.0.jar com.northeastern.cs5010.migration.NodeMain \
+    --name pi --port 9100 --peer mac=192.168.1.20:9100 --auto-migrate mac --auto-depth 500 --thingspeak
+```
+
+Add `--thingspeak-every 30` to upload less often; 15 seconds is the free plan's minimum. Readings a machine cannot report, such as the CPU temperature on a Mac, are left out of the upload.
+
 ### Benchmarks and failure injection
 
 ```bash

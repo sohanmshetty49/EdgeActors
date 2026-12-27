@@ -21,3 +21,5 @@ Thumbs.db
 
 # Build
 *.log
+certs/
+intruder-certs/

@@ -1,6 +1,7 @@
 package com.northeastern.cs5010.migration;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -17,12 +18,22 @@ import java.util.Map;
  * --auto-migrate cloud              migrate actors to this peer automatically when overloaded
  * --auto-depth 100                  mailbox depth that counts as overloaded (default 100)
  * --auto-cpu 0.8                    also migrate when CPU load reaches this fraction (default off)
+ * --thingspeak                      send this node's readings to ThingSpeak (key in THINGSPEAK_WRITE_KEY)
+ * --thingspeak-every 15             seconds between ThingSpeak uploads (default and minimum 15)
  * </pre>
  *
  * @param autoMigrate the automatic migration policy, or null when it is off
+ * @param thingSpeakKey the ThingSpeak channel's write key, or null when uploads are off
+ * @param thingSpeakInterval time between ThingSpeak uploads
  */
 public record NodeConfig(String name, int port, Map<String, String> peers, Path keystore, String keystorePassword,
-                         AutoMigrator.Policy autoMigrate) {
+                         AutoMigrator.Policy autoMigrate, String thingSpeakKey, Duration thingSpeakInterval) {
+
+    /** Environment variable that holds the ThingSpeak write key, so it never appears on the command line. */
+    public static final String THINGSPEAK_KEY_VARIABLE = "THINGSPEAK_WRITE_KEY";
+
+    /** The free ThingSpeak plan accepts one update every 15 seconds. */
+    public static final int MIN_THINGSPEAK_SECONDS = 15;
 
     public static final int DEFAULT_AUTO_DEPTH = 100;
 
@@ -36,6 +47,10 @@ public record NodeConfig(String name, int port, Map<String, String> peers, Path 
         return keystore != null;
     }
 
+    public boolean thingSpeak() {
+        return thingSpeakKey != null;
+    }
+
     public static NodeConfig parse(String[] args, Map<String, String> env) {
         String name = null;
         int port = DEFAULT_PORT;
@@ -45,6 +60,8 @@ public record NodeConfig(String name, int port, Map<String, String> peers, Path 
         String autoTarget = null;
         Integer autoDepth = null;
         Double autoCpu = null;
+        boolean thingSpeak = false;
+        Integer thingSpeakSeconds = null;
         for (int i = 0; i < args.length; i++) {
             String flag = args[i];
             switch (flag) {
@@ -56,6 +73,8 @@ public record NodeConfig(String name, int port, Map<String, String> peers, Path 
                 case "--auto-migrate" -> autoTarget = value(args, ++i, flag);
                 case "--auto-depth" -> autoDepth = parseInt(value(args, ++i, flag), flag);
                 case "--auto-cpu" -> autoCpu = parseFraction(value(args, ++i, flag), flag);
+                case "--thingspeak" -> thingSpeak = true;
+                case "--thingspeak-every" -> thingSpeakSeconds = parseInt(value(args, ++i, flag), flag);
                 default -> throw new IllegalArgumentException("unknown option " + flag);
             }
         }
@@ -77,13 +96,31 @@ public record NodeConfig(String name, int port, Map<String, String> peers, Path 
             auto = AutoMigrator.Policy.of(autoTarget, autoDepth == null ? DEFAULT_AUTO_DEPTH : autoDepth,
                 autoCpu == null ? 0 : autoCpu);
         }
-        return new NodeConfig(name, port, Collections.unmodifiableMap(peers), keystore, password, auto);
+        String thingSpeakKey = null;
+        if (!thingSpeak) {
+            if (thingSpeakSeconds != null) {
+                throw new IllegalArgumentException("--thingspeak-every needs --thingspeak");
+            }
+        } else {
+            thingSpeakKey = env.get(THINGSPEAK_KEY_VARIABLE);
+            if (thingSpeakKey == null || thingSpeakKey.isBlank()) {
+                throw new IllegalArgumentException("--thingspeak needs the " + THINGSPEAK_KEY_VARIABLE + " variable");
+            }
+            if (thingSpeakSeconds != null && thingSpeakSeconds < MIN_THINGSPEAK_SECONDS) {
+                throw new IllegalArgumentException("--thingspeak-every must be at least " + MIN_THINGSPEAK_SECONDS
+                    + " seconds, got " + thingSpeakSeconds);
+            }
+        }
+        Duration every = Duration.ofSeconds(thingSpeakSeconds == null ? MIN_THINGSPEAK_SECONDS : thingSpeakSeconds);
+        return new NodeConfig(name, port, Collections.unmodifiableMap(peers), keystore, password, auto,
+            thingSpeakKey, every);
     }
 
     public static String usage() {
         return "usage: NodeMain --name <node> [--port <port>] [--peer <node>=<host>:<port> ...]"
             + " [--tls <keystore.p12> --password <password>]"
-            + " [--auto-migrate <node> [--auto-depth <n>] [--auto-cpu <0..1>]]";
+            + " [--auto-migrate <node> [--auto-depth <n>] [--auto-cpu <0..1>]]"
+            + " [--thingspeak [--thingspeak-every <seconds>]]";
     }
 
     private static String value(String[] args, int index, String flag) {

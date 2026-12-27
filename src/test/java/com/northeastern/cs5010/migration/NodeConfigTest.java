@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
 import java.util.Map;
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
 class NodeConfigTest {
@@ -53,5 +54,39 @@ class NodeConfigTest {
                 String.join(" ", args));
         }
         assertTrue(NodeConfig.usage().contains("--name"));
+    }
+
+    @Test
+    void thingSpeakIsOffByDefaultAndTakesItsKeyFromTheEnvironment() {
+        NodeConfig off = NodeConfig.parse(new String[] {"--name", "pi"}, Map.of());
+        assertFalse(off.thingSpeak());
+        assertNull(off.thingSpeakKey());
+
+        Map<String, String> env = Map.of(NodeConfig.THINGSPEAK_KEY_VARIABLE, "WRITEKEY");
+        NodeConfig on = NodeConfig.parse(new String[] {"--name", "pi", "--thingspeak"}, env);
+        assertTrue(on.thingSpeak());
+        assertEquals("WRITEKEY", on.thingSpeakKey());
+        assertEquals(Duration.ofSeconds(15), on.thingSpeakInterval());
+
+        NodeConfig slower = NodeConfig.parse(
+            new String[] {"--name", "pi", "--thingspeak", "--thingspeak-every", "30"}, env);
+        assertEquals(Duration.ofSeconds(30), slower.thingSpeakInterval());
+    }
+
+    @Test
+    void rejectsBadThingSpeakOptions() {
+        Map<String, String> env = Map.of(NodeConfig.THINGSPEAK_KEY_VARIABLE, "WRITEKEY");
+        assertThrows(IllegalArgumentException.class,
+            () -> NodeConfig.parse(new String[] {"--name", "pi", "--thingspeak"}, Map.of()));
+        assertThrows(IllegalArgumentException.class,
+            () -> NodeConfig.parse(new String[] {"--name", "pi", "--thingspeak"},
+                Map.of(NodeConfig.THINGSPEAK_KEY_VARIABLE, " ")));
+        assertThrows(IllegalArgumentException.class,
+            () -> NodeConfig.parse(new String[] {"--name", "pi", "--thingspeak", "--thingspeak-every", "10"}, env));
+        assertThrows(IllegalArgumentException.class,
+            () -> NodeConfig.parse(new String[] {"--name", "pi", "--thingspeak-every", "30"}, env));
+        assertThrows(IllegalArgumentException.class,
+            () -> NodeConfig.parse(new String[] {"--name", "pi", "--thingspeak", "--thingspeak-every", "x"}, env));
+        assertTrue(NodeConfig.usage().contains("--thingspeak"));
     }
 }

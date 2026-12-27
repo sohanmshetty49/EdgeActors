@@ -1,5 +1,8 @@
 package com.northeastern.cs5010.migration;
 
+import com.northeastern.cs5010.telemetry.NodeTelemetry;
+import com.northeastern.cs5010.telemetry.SystemStats;
+import com.northeastern.cs5010.telemetry.ThingSpeakPublisher;
 import com.northeastern.cs5010.transport.FramedTransport;
 import com.northeastern.cs5010.transport.LocationRegistry;
 import com.northeastern.cs5010.transport.TCPTransport;
@@ -34,6 +37,12 @@ public final class NodeMain {
 
     /** Runs the node until "quit" or end of input. Returns the process exit code. */
     static int run(String[] args, Map<String, String> env, BufferedReader in, PrintStream out) throws IOException {
+        return run(args, env, in, out, ThingSpeakPublisher.httpSender());
+    }
+
+    /** Same, with the sender ThingSpeak uploads go through; tests pass a fake so they stay offline. */
+    static int run(String[] args, Map<String, String> env, BufferedReader in, PrintStream out,
+                   ThingSpeakPublisher.Sender thingSpeakSender) throws IOException {
         NodeConfig config;
         try {
             config = NodeConfig.parse(args, env);
@@ -55,13 +64,19 @@ public final class NodeMain {
         try (MigrationManager manager = new MigrationManager(host, registry, transport, config.peers(),
                  MigrationManager.Config.defaults());
              AutoMigrator auto = config.autoMigration()
-                 ? new AutoMigrator(manager, host, config.autoMigrate()) : null) {
+                 ? new AutoMigrator(manager, host, config.autoMigrate()) : null;
+             ThingSpeakPublisher telemetry = config.thingSpeak()
+                 ? thingSpeakPublisher(config, host, manager, thingSpeakSender) : null) {
             NodeShell shell = new NodeShell(manager, host, registry, transport);
             out.println("node " + config.name() + " listening on port " + config.port()
                 + (config.tls() ? " with mutual TLS" : " over plain TCP") + ", peers " + config.peers());
             if (auto != null) {
                 auto.start();
                 out.println("auto-migration on: " + auto.policy().describe());
+            }
+            if (telemetry != null) {
+                telemetry.start();
+                out.println("ThingSpeak uploads on: every " + telemetry.interval().toSeconds() + " s");
             }
             out.println("type help for commands");
             String line;
@@ -79,6 +94,13 @@ public final class NodeMain {
             transport.close();
         }
         return 0;
+    }
+
+    /** Builds the uploader that sends this node's readings to ThingSpeak; tests pass a fake sender. */
+    static ThingSpeakPublisher thingSpeakPublisher(NodeConfig config, LocalActorHost host, MigrationManager manager,
+                                                   ThingSpeakPublisher.Sender sender) {
+        NodeTelemetry readings = new NodeTelemetry(host, manager::commitCount, new SystemStats());
+        return new ThingSpeakPublisher(readings::sample, config.thingSpeakKey(), config.thingSpeakInterval(), sender);
     }
 
     static FramedTransport createTransport(NodeConfig config) throws IOException, GeneralSecurityException {
