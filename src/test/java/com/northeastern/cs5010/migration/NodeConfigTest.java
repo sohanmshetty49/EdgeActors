@@ -89,4 +89,47 @@ class NodeConfigTest {
             () -> NodeConfig.parse(new String[] {"--name", "pi", "--thingspeak", "--thingspeak-every", "x"}, env));
         assertTrue(NodeConfig.usage().contains("--thingspeak"));
     }
+
+    @Test
+    void adaptiveAndMlTriggersAreOptIn() {
+        NodeConfig plain = NodeConfig.parse(new String[] {"--name", "pi", "--peer", "mac=h:1", "--auto-migrate", "mac"},
+            Map.of());
+        assertFalse(plain.autoAdaptive());
+        assertFalse(plain.mlTrigger());
+        assertEquals(NodeConfig.DEFAULT_AUTO_DEPTH, plain.autoMigrate().mailboxThreshold());
+
+        NodeConfig both = NodeConfig.parse(new String[] {"--name", "pi", "--peer", "mac=h:1", "--auto-migrate", "mac",
+            "--auto-adaptive", "--ml-predictions", "3629875", "--ml-risk", "65"},
+            Map.of(NodeConfig.THINGSPEAK_READ_KEY_VARIABLE, "READKEY"));
+        assertTrue(both.autoAdaptive());
+        assertEquals(Integer.MAX_VALUE, both.autoMigrate().mailboxThreshold(), "the fixed depth is off");
+        assertTrue(both.mlTrigger());
+        assertEquals(3629875, both.mlChannel());
+        assertEquals("READKEY", both.mlReadKey());
+        assertEquals(65, both.mlRiskPercent(), 1e-9);
+
+        NodeConfig keepDepth = NodeConfig.parse(new String[] {"--name", "pi", "--peer", "mac=h:1",
+            "--auto-migrate", "mac", "--auto-adaptive", "--auto-depth", "500", "--ml-predictions", "7"},
+            Map.of(NodeConfig.THINGSPEAK_READ_KEY_VARIABLE, " "));
+        assertEquals(500, keepDepth.autoMigrate().mailboxThreshold());
+        assertNull(keepDepth.mlReadKey(), "a public channel needs no key");
+        assertEquals(NodeConfig.DEFAULT_ML_RISK, keepDepth.mlRiskPercent(), 1e-9);
+    }
+
+    @Test
+    void rejectsBadAdaptiveAndMlOptions() {
+        String[][] bad = {
+            {"--name", "pi", "--auto-adaptive"},
+            {"--name", "pi", "--ml-predictions", "7"},
+            {"--name", "pi", "--peer", "mac=h:1", "--auto-migrate", "mac", "--ml-risk", "70"},
+            {"--name", "pi", "--peer", "mac=h:1", "--auto-migrate", "mac", "--ml-predictions", "x"},
+            {"--name", "pi", "--peer", "mac=h:1", "--auto-migrate", "mac", "--ml-predictions", "0"},
+            {"--name", "pi", "--peer", "mac=h:1", "--auto-migrate", "mac", "--ml-predictions", "7", "--ml-risk", "0"},
+            {"--name", "pi", "--peer", "mac=h:1", "--auto-migrate", "mac", "--ml-predictions", "7", "--ml-risk", "abc"},
+        };
+        for (String[] args : bad) {
+            assertThrows(IllegalArgumentException.class, () -> NodeConfig.parse(args, Map.of()), String.join(" ", args));
+        }
+        assertTrue(NodeConfig.usage().contains("--ml-predictions"));
+    }
 }

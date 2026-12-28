@@ -166,6 +166,17 @@ To let the Pi offload actors on its own when it is overloaded (FR11), add to the
 
 It migrates the busiest actor when a mailbox reaches 100 messages or CPU load reaches 80%, at most once every 10 seconds.
 
+A fixed mailbox number means different things on different hardware, so two smarter triggers can replace or join it:
+
+```bash
+    --auto-migrate mac --auto-adaptive --ml-predictions <predictions channel id> --ml-risk 70
+```
+
+- `--auto-adaptive` learns this node's normal backlog (seconds of queued work at the speed it has actually been processing) and migrates when a queue keeps growing for 2 seconds and holds more than twice that normal and more than normal plus three standard deviations (at least 0.5 s). Without `--auto-depth`, the fixed depth is switched off.
+- `--ml-predictions` reads the overload risk that the MATLAB model in ThingSpeak writes to field 1 of a predictions channel, every 15 seconds, and migrates the busiest actor when a new prediction reaches `--ml-risk` percent. Each prediction is used at most once. Put the channel's read key in `THINGSPEAK_READ_KEY` if the channel is private.
+
+Every automatic migration is logged with the trigger that caused it.
+
 ### Live telemetry with ThingSpeak
 
 A node can send its readings to a [ThingSpeak](https://thingspeak.mathworks.com) channel every 15 seconds, so the Pi's health and its actors' activity can be watched live and analysed in MATLAB. Create a channel with these eight fields, then put its write key in an environment variable (it is never passed on the command line or committed):

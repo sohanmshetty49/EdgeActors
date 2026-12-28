@@ -2,6 +2,7 @@ package com.northeastern.cs5010.migration;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.northeastern.cs5010.telemetry.ThingSpeakPrediction;
 import com.northeastern.cs5010.telemetry.ThingSpeakPublisher;
 import com.northeastern.cs5010.transport.TlsFixtures;
 import java.io.BufferedReader;
@@ -113,5 +114,39 @@ class NodeMainTest {
         assertFalse(text.contains("WRITEKEY"), "the key is never printed");
         assertTrue(bodies.get(0).startsWith("api_key=WRITEKEY&"), bodies.get(0));
         assertTrue(bodies.get(0).contains("&field6=0"), "no actors yet at the first upload: " + bodies.get(0));
+    }
+
+    @Test
+    void startsTheAdaptiveRuleAndTheMlTriggerWhenAsked() throws Exception {
+        List<java.net.URI> asked = new CopyOnWriteArrayList<>();
+        CountDownLatch polled = new CountDownLatch(1);
+        ThingSpeakPrediction.Fetcher fake = uri -> {
+            asked.add(uri);
+            polled.countDown();
+            return "{\"entry_id\":3,\"field1\":\"20\"}";
+        };
+        BufferedReader in = new BufferedReader(new StringReader("")) {
+            @Override
+            public String readLine() throws java.io.IOException {
+                try {
+                    assertTrue(polled.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.readLine();
+            }
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int code = NodeMain.run(new String[] {"--name", "pi", "--port", "0", "--peer", "mac=127.0.0.1:1",
+                "--auto-migrate", "mac", "--auto-adaptive", "--ml-predictions", "3629875", "--ml-risk", "75"},
+            Map.of(NodeConfig.THINGSPEAK_READ_KEY_VARIABLE, "READKEY"), in,
+            new PrintStream(out, true, StandardCharsets.UTF_8), (e, b) -> "1", fake);
+        String text = out.toString(StandardCharsets.UTF_8);
+        assertEquals(0, code);
+        assertTrue(text.contains("auto-migration on: to mac when a queue keeps growing"), text);
+        assertTrue(text.contains("predicted risk reaches 75%"), text);
+        assertTrue(text.contains("reading ML predictions from ThingSpeak channel 3629875 every 15 s"), text);
+        assertFalse(text.contains("READKEY"), "the key is never printed");
+        assertTrue(asked.get(0).toString().contains("/channels/3629875/fields/1/last.json"), asked.get(0).toString());
     }
 }

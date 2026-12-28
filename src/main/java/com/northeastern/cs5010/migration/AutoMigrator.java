@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.TreeMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -13,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * Starts migrations automatically when this node is overloaded (FR11).
@@ -28,6 +30,14 @@ import java.util.function.LongSupplier;
  * again, so one overloaded moment causes one migration rather than a burst.
  * Run the trigger on the edge node only: if two nodes trigger toward each
  * other, actors could move back and forth.
+ *
+ * <p>Two optional triggers extend the fixed thresholds. An
+ * {@link AdaptiveOverload} rule learns this node's normal backlog and
+ * migrates when a queue keeps growing well past it, so no mailbox number has
+ * to be picked per machine. An {@link MlTrigger} acts on the overload risk a
+ * model predicts: when a new prediction reaches its threshold, the busiest
+ * actor moves before the node is overloaded. Each new prediction is used at
+ * most once.
  *
  * <p>The freeze step finishes the messages already queued before the actor
  * moves, so the mailbox threshold should stay well below what the actor can
@@ -80,6 +90,21 @@ public final class AutoMigrator implements AutoCloseable {
         }
     }
 
+    /**
+     * Migrate early when a model predicts overload.
+     *
+     * @param newRisk the newest predicted overload risk in percent, handed out once per prediction
+     * @param thresholdPercent migrate when a new prediction reaches this risk
+     */
+    public record MlTrigger(Supplier<OptionalDouble> newRisk, double thresholdPercent) {
+        public MlTrigger {
+            Objects.requireNonNull(newRisk, "newRisk");
+            if (!(thresholdPercent > 0 && thresholdPercent <= 100)) {
+                throw new IllegalArgumentException("ML risk threshold must be above 0 and at most 100");
+            }
+        }
+    }
+
     /** One automatic migration: which actor, why, and how it went. */
     public record Decision(String actorId, String reason, MigrationManager.Result result) {
     }
@@ -88,6 +113,8 @@ public final class AutoMigrator implements AutoCloseable {
     private final LocalActorHost host;
     private final Policy policy;
     private final DoubleSupplier cpuLoad;
+    private final AdaptiveOverload adaptive;
+    private final MlTrigger ml;
     private final LongSupplier nanos;
     private final ScheduledExecutorService timer;
     private final AtomicLong triggered = new AtomicLong();
@@ -98,12 +125,25 @@ public final class AutoMigrator implements AutoCloseable {
     private volatile Decision lastDecision;
 
     public AutoMigrator(MigrationManager manager, LocalActorHost host, Policy policy) {
-        this(manager, host, policy, AutoMigrator::systemCpuLoad, System::nanoTime);
+        this(manager, host, policy, (AdaptiveOverload) null, (MlTrigger) null);
+    }
+
+    /** adaptive and ml are optional extra triggers; pass null to leave either off. */
+    public AutoMigrator(MigrationManager manager, LocalActorHost host, Policy policy, AdaptiveOverload adaptive,
+                        MlTrigger ml) {
+        this(manager, host, policy, adaptive, ml, AutoMigrator::systemCpuLoad, System::nanoTime);
     }
 
     /** cpuLoad returns a fraction from 0 to 1; nanos is the clock for the cooldown. Tests pass fakes. */
     AutoMigrator(MigrationManager manager, LocalActorHost host, Policy policy, DoubleSupplier cpuLoad,
                  LongSupplier nanos) {
+        this(manager, host, policy, null, null, cpuLoad, nanos);
+    }
+
+    AutoMigrator(MigrationManager manager, LocalActorHost host, Policy policy, AdaptiveOverload adaptive,
+                 MlTrigger ml, DoubleSupplier cpuLoad, LongSupplier nanos) {
+        this.adaptive = adaptive;
+        this.ml = ml;
         this.manager = Objects.requireNonNull(manager, "manager");
         this.host = Objects.requireNonNull(host, "host");
         this.policy = Objects.requireNonNull(policy, "policy");
@@ -144,11 +184,16 @@ public final class AutoMigrator implements AutoCloseable {
      */
     public synchronized Optional<Decision> check() {
         long now = nanos.getAsLong();
+        // Sorted by id so ties pick the same actor every time.
+        Map<String, Integer> depths = new TreeMap<>(host.mailboxDepths());
+        // The adaptive rule keeps learning during the cooldown; only the decision waits.
+        Optional<AdaptiveOverload.Overload> overload = adaptive == null ? Optional.empty()
+            : adaptive.observe(depths, id -> host.metrics(id).processed(), now);
         if (attempted && now - lastAttempt < policy.cooldown().toNanos()) {
             return Optional.empty();
         }
-        // Sorted by id so ties pick the same actor every time.
-        Map<String, Integer> depths = new TreeMap<>(host.mailboxDepths());
+        // Taken only outside the cooldown, so a prediction is never used up while nothing may move.
+        OptionalDouble risk = ml == null ? OptionalDouble.empty() : ml.newRisk().get();
         if (depths.isEmpty()) {
             return Optional.empty();
         }
@@ -160,16 +205,24 @@ public final class AutoMigrator implements AutoCloseable {
                 deepest = e.getValue();
             }
         }
-        String reason;
+        String reason = null;
         if (deepest >= policy.mailboxThreshold()) {
             reason = "mailbox depth " + deepest + " reached " + policy.mailboxThreshold();
+        } else if (overload.isPresent()) {
+            busiest = overload.get().actorId();
+            reason = "adaptive rule: " + overload.get().reason();
         } else if (policy.cpuThreshold() > 0) {
             double load = cpuLoad.getAsDouble();
-            if (load < policy.cpuThreshold()) {
-                return Optional.empty();
+            if (load >= policy.cpuThreshold()) {
+                reason = "CPU load " + Math.round(load * 100) + "% reached "
+                    + Math.round(policy.cpuThreshold() * 100) + "%";
             }
-            reason = "CPU load " + Math.round(load * 100) + "% reached " + Math.round(policy.cpuThreshold() * 100) + "%";
-        } else {
+        }
+        if (reason == null && risk.isPresent() && risk.getAsDouble() >= ml.thresholdPercent()) {
+            reason = "ML model predicts overload: risk " + Math.round(risk.getAsDouble()) + "% reached "
+                + Math.round(ml.thresholdPercent()) + "%";
+        }
+        if (reason == null) {
             return Optional.empty();
         }
 
@@ -190,6 +243,30 @@ public final class AutoMigrator implements AutoCloseable {
 
     public Policy policy() {
         return policy;
+    }
+
+    /** Every trigger that is on, for the startup message. */
+    public String describe() {
+        StringBuilder text = new StringBuilder("to " + policy.destination());
+        String sep = " ";
+        if (policy.mailboxThreshold() < Integer.MAX_VALUE) {
+            text.append(sep).append("when a mailbox reaches ").append(policy.mailboxThreshold());
+            sep = ", or ";
+        }
+        if (adaptive != null) {
+            text.append(sep).append(adaptive.describe());
+            sep = ", or ";
+        }
+        if (policy.cpuThreshold() > 0) {
+            text.append(sep).append("when CPU load reaches ").append(Math.round(policy.cpuThreshold() * 100))
+                .append('%');
+            sep = ", or ";
+        }
+        if (ml != null) {
+            text.append(sep).append("when the ML model's predicted risk reaches ")
+                .append(Math.round(ml.thresholdPercent())).append('%');
+        }
+        return text.toString();
     }
 
     /** Automatic migrations attempted so far. */

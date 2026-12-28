@@ -11,7 +11,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
@@ -305,5 +310,109 @@ class AutoMigratorTest {
         String text = bytes.toString(StandardCharsets.UTF_8);
         assertEquals(0, code);
         assertTrue(text.contains("auto-migration on: to cloud when a mailbox reaches 25"), text);
+    }
+
+    /** Hands out the given risks one per call, then nothing. */
+    private static Supplier<OptionalDouble> risks(AtomicInteger calls, double... values) {
+        Deque<Double> queue = new ArrayDeque<>();
+        for (double v : values) {
+            queue.add(v);
+        }
+        return () -> {
+            calls.incrementAndGet();
+            Double next = queue.poll();
+            return next == null ? OptionalDouble.empty() : OptionalDouble.of(next);
+        };
+    }
+
+    @Test
+    void highPredictedRiskMovesTheBusiestActorOncePerPrediction() throws Exception {
+        start();
+        Node pi = cluster.node("pi");
+        pi.manager.spawn("a", CounterActor.TYPE);
+        pi.manager.spawn("b", CounterActor.TYPE);
+        AtomicInteger calls = new AtomicInteger();
+        AtomicLong clock = new AtomicLong();
+        auto = new AutoMigrator(pi.manager, pi.host,
+            new AutoMigrator.Policy("cloud", Integer.MAX_VALUE, 0, Duration.ofMillis(50), Duration.ofSeconds(10)),
+            null, new AutoMigrator.MlTrigger(risks(calls, 40, 82, 91), 70), () -> 0, clock::get);
+
+        assertEquals(Optional.empty(), auto.check(), "40% is below the threshold");
+        AutoMigrator.Decision d = auto.check().orElseThrow();
+        assertEquals("a", d.actorId());
+        assertEquals("ML model predicts overload: risk 82% reached 70%", d.reason());
+        assertTrue(d.result().committed(), d.result().toString());
+        assertTrue(cluster.node("cloud").host.hosts("a"));
+
+        int before = calls.get();
+        assertEquals(Optional.empty(), auto.check(), "cooldown");
+        assertEquals(before, calls.get(), "a prediction is not used up during the cooldown");
+
+        clock.addAndGet(Duration.ofSeconds(11).toNanos());
+        assertEquals("b", auto.check().orElseThrow().actorId(), "the next new prediction moves the next actor");
+        assertEquals(Optional.empty(), auto.check());
+        assertEquals(2, auto.committedCount());
+    }
+
+    @Test
+    void adaptiveRuleMovesAQueueThatKeepsGrowing() throws Exception {
+        start();
+        Node pi = cluster.node("pi");
+        Node cloud = cluster.node("cloud");
+        pi.manager.spawn("hot", "gated");
+        gate = new CountDownLatch(1);
+        AtomicLong clock = new AtomicLong();
+        auto = new AutoMigrator(pi.manager, pi.host,
+            new AutoMigrator.Policy("cloud", Integer.MAX_VALUE, 0, Duration.ofMillis(50), Duration.ZERO),
+            new AdaptiveOverload(AdaptiveOverload.Settings.defaults()), null, () -> 0, clock::get);
+        int sent = 0;
+        for (int round = 1; round <= 4; round++) {
+            for (int i = 0; i < 10; i++) {
+                pi.manager.send("hot", Integer.toString(++sent));
+            }
+            Thread.sleep(20);
+            assertEquals(Optional.empty(), auto.check(), "not yet growing for long enough");
+            clock.addAndGet(500_000_000L);
+        }
+        for (int i = 0; i < 10; i++) {
+            pi.manager.send("hot", Integer.toString(++sent));
+        }
+        Thread.sleep(20);
+        CountDownLatch opener = gate;
+        Thread release = new Thread(() -> {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            opener.countDown(); // the actor was stuck, so its queue only grew; let it drain for the move
+        });
+        release.start();
+        AutoMigrator.Decision d = auto.check().orElseThrow();
+        release.join();
+        assertEquals("hot", d.actorId());
+        assertTrue(d.reason().startsWith("adaptive rule: queue of hot grew for 4 checks"), d.reason());
+        assertTrue(d.result().committed(), d.result().toString());
+        awaitState(cloud, "hot", sent);
+        LocalCluster.assertInvariants(state(cloud, "hot"), sent);
+    }
+
+    @Test
+    void describeListsEveryTriggerThatIsOn() throws Exception {
+        start();
+        Node pi = cluster.node("pi");
+        AutoMigrator plain = new AutoMigrator(pi.manager, pi.host, AutoMigrator.Policy.of("cloud", 10, 0));
+        assertEquals("to cloud when a mailbox reaches 10", plain.describe());
+        plain.close();
+        auto = new AutoMigrator(pi.manager, pi.host, AutoMigrator.Policy.of("cloud", Integer.MAX_VALUE, 0.8),
+            new AdaptiveOverload(AdaptiveOverload.Settings.defaults()),
+            new AutoMigrator.MlTrigger(OptionalDouble::empty, 70));
+        String text = auto.describe();
+        assertFalse(text.contains("mailbox reaches"), text);
+        assertTrue(text.contains("keeps growing for 4 checks"), text);
+        assertTrue(text.contains("CPU load reaches 80%"), text);
+        assertTrue(text.endsWith("predicted risk reaches 70%"), text);
+        assertThrows(IllegalArgumentException.class, () -> new AutoMigrator.MlTrigger(OptionalDouble::empty, 0));
+        assertThrows(IllegalArgumentException.class, () -> new AutoMigrator.MlTrigger(OptionalDouble::empty, 101));
     }
 }

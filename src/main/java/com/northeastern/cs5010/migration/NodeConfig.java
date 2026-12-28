@@ -18,6 +18,10 @@ import java.util.Map;
  * --auto-migrate cloud              migrate actors to this peer automatically when overloaded
  * --auto-depth 100                  mailbox depth that counts as overloaded (default 100)
  * --auto-cpu 0.8                    also migrate when CPU load reaches this fraction (default off)
+ * --auto-adaptive                   learn this node's normal backlog instead of using a fixed depth
+ * --ml-predictions 1234567          also migrate on the ML risk in this ThingSpeak channel (read key in
+ *                                   THINGSPEAK_READ_KEY if the channel is private)
+ * --ml-risk 70                      predicted risk, in percent, that triggers a migration (default 70)
  * --thingspeak                      send this node's readings to ThingSpeak (key in THINGSPEAK_WRITE_KEY)
  * --thingspeak-every 15             seconds between ThingSpeak uploads (default and minimum 15)
  * </pre>
@@ -25,9 +29,20 @@ import java.util.Map;
  * @param autoMigrate the automatic migration policy, or null when it is off
  * @param thingSpeakKey the ThingSpeak channel's write key, or null when uploads are off
  * @param thingSpeakInterval time between ThingSpeak uploads
+ * @param autoAdaptive whether the adaptive overload rule is on
+ * @param mlChannel ThingSpeak channel holding the ML predictions, or 0 when the ML trigger is off
+ * @param mlReadKey read key for that channel, or null if it is public
+ * @param mlRiskPercent predicted risk that triggers a migration
  */
 public record NodeConfig(String name, int port, Map<String, String> peers, Path keystore, String keystorePassword,
-                         AutoMigrator.Policy autoMigrate, String thingSpeakKey, Duration thingSpeakInterval) {
+                         AutoMigrator.Policy autoMigrate, String thingSpeakKey, Duration thingSpeakInterval,
+                         boolean autoAdaptive, long mlChannel, String mlReadKey, double mlRiskPercent) {
+
+    /** Environment variable that holds the predictions channel's read key, when it is private. */
+    public static final String THINGSPEAK_READ_KEY_VARIABLE = "THINGSPEAK_READ_KEY";
+
+    /** Default predicted risk, in percent, that triggers a migration. */
+    public static final double DEFAULT_ML_RISK = 70;
 
     /** Environment variable that holds the ThingSpeak write key, so it never appears on the command line. */
     public static final String THINGSPEAK_KEY_VARIABLE = "THINGSPEAK_WRITE_KEY";
@@ -51,6 +66,10 @@ public record NodeConfig(String name, int port, Map<String, String> peers, Path 
         return thingSpeakKey != null;
     }
 
+    public boolean mlTrigger() {
+        return mlChannel > 0;
+    }
+
     public static NodeConfig parse(String[] args, Map<String, String> env) {
         String name = null;
         int port = DEFAULT_PORT;
@@ -62,6 +81,9 @@ public record NodeConfig(String name, int port, Map<String, String> peers, Path 
         Double autoCpu = null;
         boolean thingSpeak = false;
         Integer thingSpeakSeconds = null;
+        boolean adaptive = false;
+        Long mlChannel = null;
+        Double mlRisk = null;
         for (int i = 0; i < args.length; i++) {
             String flag = args[i];
             switch (flag) {
@@ -75,6 +97,9 @@ public record NodeConfig(String name, int port, Map<String, String> peers, Path 
                 case "--auto-cpu" -> autoCpu = parseFraction(value(args, ++i, flag), flag);
                 case "--thingspeak" -> thingSpeak = true;
                 case "--thingspeak-every" -> thingSpeakSeconds = parseInt(value(args, ++i, flag), flag);
+                case "--auto-adaptive" -> adaptive = true;
+                case "--ml-predictions" -> mlChannel = parseChannel(value(args, ++i, flag), flag);
+                case "--ml-risk" -> mlRisk = parsePercent(value(args, ++i, flag), flag);
                 default -> throw new IllegalArgumentException("unknown option " + flag);
             }
         }
@@ -86,15 +111,24 @@ public record NodeConfig(String name, int port, Map<String, String> peers, Path 
         }
         AutoMigrator.Policy auto = null;
         if (autoTarget == null) {
-            if (autoDepth != null || autoCpu != null) {
-                throw new IllegalArgumentException("--auto-depth and --auto-cpu need --auto-migrate <node>");
+            if (autoDepth != null || autoCpu != null || adaptive || mlChannel != null || mlRisk != null) {
+                throw new IllegalArgumentException("--auto-depth, --auto-cpu, --auto-adaptive, --ml-predictions"
+                    + " and --ml-risk need --auto-migrate <node>");
             }
         } else {
             if (!peers.containsKey(autoTarget)) {
                 throw new IllegalArgumentException("--auto-migrate must name a --peer, got " + autoTarget);
             }
-            auto = AutoMigrator.Policy.of(autoTarget, autoDepth == null ? DEFAULT_AUTO_DEPTH : autoDepth,
-                autoCpu == null ? 0 : autoCpu);
+            if (mlRisk != null && mlChannel == null) {
+                throw new IllegalArgumentException("--ml-risk needs --ml-predictions <channel>");
+            }
+            // With the adaptive rule on and no --auto-depth, the fixed depth is switched off.
+            int depth = autoDepth != null ? autoDepth : adaptive ? Integer.MAX_VALUE : DEFAULT_AUTO_DEPTH;
+            auto = AutoMigrator.Policy.of(autoTarget, depth, autoCpu == null ? 0 : autoCpu);
+        }
+        String mlReadKey = mlChannel == null ? null : env.get(THINGSPEAK_READ_KEY_VARIABLE);
+        if (mlReadKey != null && mlReadKey.isBlank()) {
+            mlReadKey = null;
         }
         String thingSpeakKey = null;
         if (!thingSpeak) {
@@ -113,13 +147,15 @@ public record NodeConfig(String name, int port, Map<String, String> peers, Path 
         }
         Duration every = Duration.ofSeconds(thingSpeakSeconds == null ? MIN_THINGSPEAK_SECONDS : thingSpeakSeconds);
         return new NodeConfig(name, port, Collections.unmodifiableMap(peers), keystore, password, auto,
-            thingSpeakKey, every);
+            thingSpeakKey, every, adaptive, mlChannel == null ? 0 : mlChannel, mlReadKey,
+            mlRisk == null ? DEFAULT_ML_RISK : mlRisk);
     }
 
     public static String usage() {
         return "usage: NodeMain --name <node> [--port <port>] [--peer <node>=<host>:<port> ...]"
             + " [--tls <keystore.p12> --password <password>]"
-            + " [--auto-migrate <node> [--auto-depth <n>] [--auto-cpu <0..1>]]"
+            + " [--auto-migrate <node> [--auto-depth <n>] [--auto-cpu <0..1>] [--auto-adaptive]"
+            + " [--ml-predictions <channel> [--ml-risk <percent>]]]"
             + " [--thingspeak [--thingspeak-every <seconds>]]";
     }
 
@@ -136,6 +172,32 @@ public record NodeConfig(String name, int port, Map<String, String> peers, Path 
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(flag + " needs a whole number, got " + raw);
         }
+    }
+
+    private static long parseChannel(String raw, String flag) {
+        long value;
+        try {
+            value = Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(flag + " needs a ThingSpeak channel id, got " + raw);
+        }
+        if (value <= 0) {
+            throw new IllegalArgumentException(flag + " needs a ThingSpeak channel id, got " + raw);
+        }
+        return value;
+    }
+
+    private static double parsePercent(String raw, String flag) {
+        double value;
+        try {
+            value = Double.parseDouble(raw);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(flag + " needs a percentage above 0 and at most 100, got " + raw);
+        }
+        if (!(value > 0 && value <= 100)) {
+            throw new IllegalArgumentException(flag + " needs a percentage above 0 and at most 100, got " + raw);
+        }
+        return value;
     }
 
     private static double parseFraction(String raw, String flag) {
