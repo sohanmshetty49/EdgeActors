@@ -415,4 +415,36 @@ class AutoMigratorTest {
         assertThrows(IllegalArgumentException.class, () -> new AutoMigrator.MlTrigger(OptionalDouble::empty, 0));
         assertThrows(IllegalArgumentException.class, () -> new AutoMigrator.MlTrigger(OptionalDouble::empty, 101));
     }
+
+    @Test
+    void steadyStreamFasterThanTheActorIsMovedByTheAdaptiveRule() throws Exception {
+        start();
+        Node pi = cluster.node("pi");
+        Node cloud = cluster.node("cloud");
+        pi.manager.spawn("w", "busy"); // about 1 ms per message, so roughly 1000 a second at most
+        auto = new AutoMigrator(pi.manager, pi.host,
+            new AutoMigrator.Policy("cloud", Integer.MAX_VALUE, 0, Duration.ofMillis(100), Duration.ofSeconds(30)),
+            new AdaptiveOverload(AdaptiveOverload.Settings.defaults()), null);
+        auto.start();
+        int total = 9_000; // 3000 a second for 3 seconds: three times what the actor can handle
+        long start = System.nanoTime();
+        for (int i = 1; i <= total; i++) {
+            long wait = start + (long) i * 1_000_000_000L / 3_000 - System.nanoTime();
+            if (wait > 0) {
+                java.util.concurrent.locks.LockSupport.parkNanos(wait);
+            }
+            pi.manager.send("w", Integer.toString(i));
+        }
+        long deadline = System.currentTimeMillis() + 15_000;
+        while (auto.committedCount() == 0 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        AutoMigrator.Decision d = auto.lastDecision();
+        assertNotNull(d, "the adaptive rule should have moved the overloaded actor");
+        assertEquals("w", d.actorId());
+        assertTrue(d.reason().startsWith("adaptive rule: queue of w grew for"), d.reason());
+        assertTrue(d.result().committed(), d.result().toString());
+        awaitState(cloud, "w", total);
+        LocalCluster.assertInvariants(state(cloud, "w"), total);
+    }
 }

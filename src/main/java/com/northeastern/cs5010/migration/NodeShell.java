@@ -16,6 +16,7 @@ public final class NodeShell {
     static final String HELP = String.join("\n",
         "spawn <actor> [type]          start an actor here (type defaults to counter)",
         "send <actor> <count>          send numbered messages 1, 2, 3, ... (continues across calls)",
+        "stream <actor> <per-second> <seconds>  send numbered messages at a steady rate, like live data",
         "tell <actor> <text>           send one free-text message",
         "migrate <actor> <node>        move an actor that runs here to another node",
         "resolve <actor>               settle an IN_DOUBT migration",
@@ -51,6 +52,7 @@ public final class NodeShell {
                 case "help" -> HELP;
                 case "spawn" -> spawn(t);
                 case "send" -> send(t);
+                case "stream" -> stream(t);
                 case "tell" -> tell(line, t);
                 case "migrate" -> describe(manager.migrate(arg(t, 1, "migrate <actor> <node>"),
                     arg(t, 2, "migrate <actor> <node>")));
@@ -94,6 +96,42 @@ public final class NodeShell {
         return "sent " + count + " messages to " + id + " (" + first + ".." + (first + count - 1) + ")";
     }
 
+    /** Highest rate and longest run stream accepts, so a typo cannot flood the node. */
+    static final long MAX_STREAM_RATE = 100_000;
+    static final long MAX_STREAM_SECONDS = 600;
+
+    /**
+     * Sends numbered messages at a steady rate for a while, the way a sensor
+     * feed would, instead of all at once. Numbering continues from send.
+     */
+    private String stream(String[] t) throws IOException {
+        String usage = "stream <actor> <per-second> <seconds>";
+        String id = arg(t, 1, usage);
+        long rate = Long.parseLong(arg(t, 2, usage));
+        long seconds = Long.parseLong(arg(t, 3, usage));
+        if (rate < 1 || rate > MAX_STREAM_RATE) {
+            throw new IllegalArgumentException("per-second must be between 1 and " + MAX_STREAM_RATE);
+        }
+        if (seconds < 1 || seconds > MAX_STREAM_SECONDS) {
+            throw new IllegalArgumentException("seconds must be between 1 and " + MAX_STREAM_SECONDS);
+        }
+        long total = rate * seconds;
+        long first = nextSeq.getOrDefault(id, 1L);
+        long start = System.nanoTime();
+        for (long i = 0; i < total; i++) {
+            long due = start + i * 1_000_000_000L / rate;
+            long wait = due - System.nanoTime();
+            if (wait > 0) {
+                java.util.concurrent.locks.LockSupport.parkNanos(wait);
+            }
+            manager.send(id, Long.toString(first + i));
+        }
+        nextSeq.put(id, first + total);
+        double took = (System.nanoTime() - start) / 1e9;
+        return String.format(java.util.Locale.ROOT, "streamed %d messages to %s (%d..%d) at %d/s over %.1f s",
+            total, id, first, first + total - 1, rate, took);
+    }
+
     private String tell(String line, String[] t) throws IOException {
         String id = arg(t, 1, "tell <actor> <text>");
         arg(t, 2, "tell <actor> <text>");
@@ -124,12 +162,24 @@ public final class NodeShell {
             out.append(" in-doubt (run resolve ").append(id).append(')');
         }
         if (host.hosts(id)) {
-            String state = host.inspect(id, actor -> actor instanceof CounterActor c
-                ? " count=" + c.count() + " sum=" + c.sum() + " outOfOrder=" + c.outOfOrder()
-                : " state=" + actor.snapshot());
+            String state = host.inspect(id, actor -> {
+                if (actor instanceof CounterActor c) {
+                    return counts(c);
+                }
+                if (actor instanceof WorkerActor) {
+                    CounterActor copy = new CounterActor();
+                    copy.restore(actor.snapshot()); // the worker keeps the counter's state
+                    return counts(copy);
+                }
+                return " state=" + actor.snapshot();
+            });
             out.append(state);
         }
         return out.toString();
+    }
+
+    private static String counts(CounterActor c) {
+        return " count=" + c.count() + " sum=" + c.sum() + " outOfOrder=" + c.outOfOrder();
     }
 
     private String metrics(String id) {

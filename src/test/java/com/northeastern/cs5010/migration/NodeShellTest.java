@@ -118,4 +118,33 @@ class NodeShellTest {
     private static NodeShell shell(Node node) {
         return new NodeShell(node.manager, node.host, node.registry, node.transport);
     }
+
+    @Test
+    void streamSendsAtASteadyRateAndKeepsTheNumbering() throws Exception {
+        pi.execute("spawn w worker");
+        long start = System.nanoTime();
+        String out = pi.execute("stream w 200 1");
+        double seconds = (System.nanoTime() - start) / 1e9;
+        assertTrue(out.startsWith("streamed 200 messages to w (1..200) at 200/s over "), out);
+        assertTrue(seconds >= 0.9, "paced over about a second, took " + seconds);
+        assertEquals("sent 5 messages to w (201..205)", pi.execute("send w 5"));
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (!pi.execute("status w").endsWith("count=205 sum=21115 outOfOrder=0")
+            && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+        assertTrue(pi.execute("status w").endsWith("count=205 sum=21115 outOfOrder=0"), pi.execute("status w"));
+    }
+
+    @Test
+    void streamRejectsBadArguments() {
+        pi.execute("spawn c");
+        assertTrue(pi.execute("stream c").startsWith("error: usage: stream"), pi.execute("stream c"));
+        assertTrue(pi.execute("stream c 0 5").startsWith("error: per-second must be between"));
+        assertTrue(pi.execute("stream c 100001 5").startsWith("error: per-second must be between"));
+        assertTrue(pi.execute("stream c 10 0").startsWith("error: seconds must be between"));
+        assertTrue(pi.execute("stream c 10 601").startsWith("error: seconds must be between"));
+        assertTrue(pi.execute("stream c fast 5").startsWith("error: "));
+        assertTrue(pi.execute("help").contains("stream <actor> <per-second> <seconds>"));
+    }
 }

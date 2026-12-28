@@ -72,6 +72,7 @@ final class LocalCluster implements AutoCloseable {
     static Map<String, Supplier<? extends MigratableActor>> factories() {
         Map<String, Supplier<? extends MigratableActor>> f = new HashMap<>();
         f.put(CounterActor.TYPE, CounterActor::new);
+        f.put(WorkerActor.TYPE, () -> new WorkerActor(1_000));
         f.put(MisbehavingActors.SLOW, MisbehavingActors.Slow::new);
         f.put(MisbehavingActors.NO_SNAPSHOT, MisbehavingActors.NoSnapshot::new);
         f.put(MisbehavingActors.NO_RESTORE, MisbehavingActors.NoRestore::new);

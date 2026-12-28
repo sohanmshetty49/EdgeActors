@@ -146,6 +146,7 @@ public final class NodeMain {
     static LocalActorHost defaultHost() {
         Map<String, Supplier<? extends MigratableActor>> factories = Map.of(
             CounterActor.TYPE, CounterActor::new,
+            WorkerActor.TYPE, WorkerActor::new,
             BlobActor.TYPE, BlobActor::new);
         return new LocalActorHost(factories);
     }

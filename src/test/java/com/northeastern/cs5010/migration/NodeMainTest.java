@@ -69,6 +69,7 @@ class NodeMainTest {
     @Test
     void defaultHostKnowsTheCounter() {
         assertTrue(NodeMain.defaultHost().canInstall(CounterActor.TYPE));
+        assertTrue(NodeMain.defaultHost().canInstall(WorkerActor.TYPE));
     }
 
     private static int run(String[] args, String input, ByteArrayOutputStream out, Map<String, String> env)
