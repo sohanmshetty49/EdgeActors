@@ -50,6 +50,8 @@ public final class ThingSpeakPublisher implements AutoCloseable {
     private final String writeKey;
     private final Duration interval;
     private final Sender sender;
+    private final Runnable tick;
+    private final Duration tickInterval;
     private final ScheduledExecutorService timer;
     private final AtomicLong published = new AtomicLong();
     private final AtomicLong failed = new AtomicLong();
@@ -57,6 +59,20 @@ public final class ThingSpeakPublisher implements AutoCloseable {
 
     public ThingSpeakPublisher(Supplier<NodeTelemetry.Sample> readings, String writeKey, Duration interval,
                                Sender sender) {
+        this(readings, writeKey, interval, sender, () -> { }, interval);
+    }
+
+    /**
+     * Same, plus a tick that runs more often than the uploads, such as
+     * {@code telemetry::observe} every 250 ms so short spikes are not missed.
+     */
+    public ThingSpeakPublisher(Supplier<NodeTelemetry.Sample> readings, String writeKey, Duration interval,
+                               Sender sender, Runnable tick, Duration tickInterval) {
+        this.tick = Objects.requireNonNull(tick, "tick");
+        this.tickInterval = Objects.requireNonNull(tickInterval, "tickInterval");
+        if (tickInterval.isZero() || tickInterval.isNegative()) {
+            throw new IllegalArgumentException("tickInterval must be positive");
+        }
         this.readings = Objects.requireNonNull(readings, "readings");
         this.writeKey = Objects.requireNonNull(writeKey, "writeKey");
         this.interval = Objects.requireNonNull(interval, "interval");
@@ -80,7 +96,17 @@ public final class ThingSpeakPublisher implements AutoCloseable {
             return;
         }
         started = true;
+        timer.scheduleWithFixedDelay(this::tickQuietly, 0, tickInterval.toMillis(), TimeUnit.MILLISECONDS);
         timer.scheduleWithFixedDelay(this::publishQuietly, 0, interval.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    private void tickQuietly() {
+        try {
+            tick.run();
+        } catch (RuntimeException e) {
+            // A failed tick must not cancel the schedule.
+            LOG.log(System.Logger.Level.DEBUG, "ThingSpeak tick failed", e);
+        }
     }
 
     private void publishQuietly() {

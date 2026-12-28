@@ -14,6 +14,7 @@ import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.time.Duration;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -100,7 +101,9 @@ public final class NodeMain {
     static ThingSpeakPublisher thingSpeakPublisher(NodeConfig config, LocalActorHost host, MigrationManager manager,
                                                    ThingSpeakPublisher.Sender sender) {
         NodeTelemetry readings = new NodeTelemetry(host, manager::commitCount, new SystemStats());
-        return new ThingSpeakPublisher(readings::sample, config.thingSpeakKey(), config.thingSpeakInterval(), sender);
+        // Checking the queue every quarter second catches spikes the 15 second uploads would miss.
+        return new ThingSpeakPublisher(readings::sample, config.thingSpeakKey(), config.thingSpeakInterval(), sender,
+            readings::observe, Duration.ofMillis(250));
     }
 
     static FramedTransport createTransport(NodeConfig config) throws IOException, GeneralSecurityException {

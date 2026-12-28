@@ -141,4 +141,23 @@ class ThingSpeakPublisherTest {
         assertEquals(URI.create("https://api.thingspeak.com/update"), ThingSpeakPublisher.ENDPOINT);
         assertEquals(Duration.ofSeconds(15), ThingSpeakPublisher.FREE_PLAN_INTERVAL);
     }
+
+    @Test
+    void tickRunsBetweenUploadsAndSurvivesFailures() throws Exception {
+        AtomicInteger ticks = new AtomicInteger();
+        CountDownLatch many = new CountDownLatch(5);
+        ThingSpeakPublisher p = new ThingSpeakPublisher(() -> SAMPLE, "KEY", Duration.ofHours(1),
+            (e, b) -> "1", () -> {
+                many.countDown();
+                if (ticks.incrementAndGet() == 1) {
+                    throw new IllegalStateException("first tick fails");
+                }
+            }, Duration.ofMillis(10));
+        p.start();
+        assertTrue(many.await(5, TimeUnit.SECONDS), "ticks keep running after one fails");
+        p.close();
+        assertEquals(1, p.publishedCount(), "only the first upload in an hour-long interval");
+        assertThrows(IllegalArgumentException.class, () -> new ThingSpeakPublisher(() -> SAMPLE, "KEY",
+            Duration.ofSeconds(15), (e, b) -> "1", () -> { }, Duration.ZERO));
+    }
 }

@@ -4,10 +4,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.northeastern.cs5010.migration.CounterActor;
 import com.northeastern.cs5010.migration.LocalActorHost;
+import com.northeastern.cs5010.migration.MigratableActor;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
@@ -121,5 +124,58 @@ class NodeTelemetryTest {
         assertTrue(host.awaitIdle("c", Duration.ofSeconds(10)));
         assertEquals(0, telemetry.sample().deepestMailbox());
         host.stop("c");
+    }
+
+    /** Blocks on its first message until the test opens the gate, so its mailbox fills up. */
+    static final class GateActor implements MigratableActor {
+        static final CountDownLatch GATE = new CountDownLatch(1);
+
+        @Override
+        public void onMessage(String payload) {
+            try {
+                GATE.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        @Override
+        public String snapshot() {
+            return "";
+        }
+
+        @Override
+        public void restore(String state) {
+        }
+    }
+
+    @Test
+    void reportsPeaksSeenBetweenSamplesNotJustTheLatestValue() throws Exception {
+        LocalActorHost host = new LocalActorHost(Map.of("gate", GateActor::new));
+        AtomicReference<Double> load = new AtomicReference<>(0.9);
+        Path meminfo = Files.createTempFile("meminfo", ".txt");
+        Files.writeString(meminfo, "MemTotal: 1000 kB\nMemAvailable: 600 kB\n");
+        meminfo.toFile().deleteOnExit();
+        SystemStats stats = new SystemStats(Path.of("/no/such/file"), meminfo, load::get);
+        NodeTelemetry telemetry = new NodeTelemetry(host, () -> 0, stats);
+
+        host.install("g", "gate", null);
+        for (int i = 0; i < 51; i++) {
+            host.deliver("g", "m" + i);
+        }
+        Thread.sleep(100);
+        telemetry.observe();                  // queue is full and CPU is high right now
+        GateActor.GATE.countDown();            // then the queue drains and CPU drops
+        assertTrue(host.awaitIdle("g", Duration.ofSeconds(5)));
+        load.set(0.1);
+
+        NodeTelemetry.Sample peak = telemetry.sample();
+        assertTrue(peak.deepestMailbox() >= 40, "the spike is kept: " + peak.deepestMailbox());
+        assertEquals(90.0, peak.cpuLoadPercent(), 1e-9);
+
+        NodeTelemetry.Sample next = telemetry.sample();
+        assertEquals(0, next.deepestMailbox(), "a new window starts after each sample");
+        assertEquals(10.0, next.cpuLoadPercent(), 1e-9);
+        host.stop("g");
     }
 }

@@ -173,10 +173,10 @@ A node can send its readings to a [ThingSpeak](https://thingspeak.mathworks.com)
 | Field | Reading |
 |---|---|
 | 1 | CPU temperature (°C) |
-| 2 | CPU load (%) |
+| 2 | Peak CPU load since the last upload (%) |
 | 3 | Memory used (%) |
 | 4 | Temperature health code: 0 OK (below 60 °C), 1 warm (60 to 80 °C), 2 hot (80 °C and above) |
-| 5 | Deepest mailbox depth |
+| 5 | Peak mailbox depth since the last upload |
 | 6 | Actors hosted on this node |
 | 7 | Migrations committed |
 | 8 | Messages processed per second |
@@ -187,7 +187,7 @@ java -cp target/edge-actors-0.1.0.jar com.northeastern.cs5010.migration.NodeMain
     --name pi --port 9100 --peer mac=192.168.1.20:9100 --auto-migrate mac --auto-depth 500 --thingspeak
 ```
 
-Add `--thingspeak-every 30` to upload less often; 15 seconds is the free plan's minimum. Readings a machine cannot report, such as the CPU temperature on a Mac, are left out of the upload.
+The node checks CPU load and mailbox depth every 250 ms and uploads the highest values, so a queue that fills and migrates between two uploads still shows up. Add `--thingspeak-every 30` to upload less often; 15 seconds is the free plan's minimum. Readings a machine cannot report, such as the CPU temperature on a Mac, are left out of the upload.
 
 ### Benchmarks and failure injection
 
