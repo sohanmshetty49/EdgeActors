@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EdgeActors Mission Control</title>
+<style>
+  :root {
+    --page: #07090d;
+    --surface: #11151c;
+    --surface-2: #161b24;
+    --ring: rgba(255,255,255,0.08);
+    --ink: #eef1f5;
+    --ink-2: #93a0b2;
+    --ink-3: #5d6878;
+    --grid: #232a35;
+    --cpu: #338ced;
+    --mail: #e76624;
+    --rate: #00a888;
+    --temp: #9887ef;
+    --good: #0aac23;
+    --warning: #fbb315;
+    --serious: #f18a59;
+    --critical: #dc3c3d;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--page); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  body::before { content: ""; position: fixed; inset: 0; pointer-events: none;
+    background:
+      radial-gradient(900px 500px at 12% -10%, rgba(51,140,237,0.16), transparent 60%),
+      radial-gradient(700px 420px at 95% 10%, rgba(0,168,136,0.12), transparent 60%),
+      radial-gradient(800px 600px at 50% 120%, rgba(152,135,239,0.10), transparent 60%); }
+  .wrap { position: relative; max-width: 1360px; margin: 0 auto; padding: 22px 22px 40px; }
+
+  /* header */
+  header { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; }
+  .logo { width: 42px; height: 42px; }
+  .title { font-size: 24px; font-weight: 750; letter-spacing: -0.02em; }
+  .subtitle { color: var(--ink-2); font-size: 13px; margin-top: 2px; }
+  .spacer { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--ring); font-size: 13px; font-weight: 650; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ink-3); }
+  .live .dot { background: var(--good); box-shadow: 0 0 0 0 rgba(10,172,35,0.6); animation: pulse 1.6s infinite; }
+  .stale .dot { background: var(--warning); }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(10,172,35,0.55); } 70% { box-shadow: 0 0 0 10px rgba(10,172,35,0); }
+    100% { box-shadow: 0 0 0 0 rgba(10,172,35,0); } }
+  .clock { color: var(--ink-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .banner { display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 12px; font-size: 13px;
+    background: rgba(251,179,21,0.10); border: 1px solid rgba(251,179,21,0.35); color: #ffd98a; }
+
+  /* cards */
+  .card { background: linear-gradient(180deg, rgba(255,255,255,0.025), rgba(255,255,255,0)) , var(--surface);
+    border: 1px solid var(--ring); border-radius: 18px; padding: 18px; }
+  .label { color: var(--ink-2); font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.08em; }
+  .grid-hero { display: grid; grid-template-columns: 1.9fr 1fr; gap: 16px; }
+  .grid-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  .grid-bottom { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; margin-top: 16px; }
+
+  /* topology scene */
+  .scene { position: relative; }
+  .scene svg { width: 100%; height: 330px; display: block; }
+  .scene-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 6px; }
+  .mini { background: var(--surface-2); border: 1px solid var(--ring); border-radius: 14px; padding: 12px 14px; }
+  .mini .v { font-size: 26px; font-weight: 750; margin-top: 4px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .mini .u { color: var(--ink-2); font-size: 13px; font-weight: 500; margin-left: 3px; }
+  .mini .n { color: var(--ink-3); font-size: 12px; margin-top: 3px; }
+  .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 1px; }
+  .toast { position: absolute; left: 50%; top: 14px; transform: translate(-50%, -8px); opacity: 0;
+    padding: 8px 14px; border-radius: 999px; background: rgba(51,140,237,0.15); border: 1px solid rgba(51,140,237,0.5);
+    font-size: 13px; font-weight: 650; transition: all 0.35s ease; pointer-events: none; white-space: nowrap; }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* gauges */
+  .gauges { display: grid; grid-template-rows: repeat(3, 1fr); gap: 12px; height: 100%; }
+  .gauge { display: grid; grid-template-columns: 112px 1fr; align-items: center; gap: 14px;
+    background: var(--surface-2); border: 1px solid var(--ring); border-radius: 14px; padding: 10px 14px; }
+  .gauge svg { width: 112px; height: 112px; }
+  .gauge .big { font-size: 30px; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .gauge .sub { color: var(--ink-2); font-size: 12.5px; margin-top: 2px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; padding: 3px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 700; border: 1px solid var(--ring); }
+  .arc { transition: stroke-dashoffset 0.9s cubic-bezier(.2,.8,.2,1), stroke 0.4s; }
+
+  /* charts */
+  .chart-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
+  .chart-title { font-size: 14px; font-weight: 650; }
+  .chart-now { font-size: 22px; font-weight: 750; font-variant-numeric: tabular-nums; }
+  .chart-now small { color: var(--ink-2); font-size: 12px; font-weight: 500; margin-left: 3px; }
+  .chart svg { width: 100%; height: 190px; display: block; overflow: visible; }
+  .axis text { fill: var(--ink-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .hover-tip { position: fixed; z-index: 10; pointer-events: none; display: none; padding: 9px 12px; border-radius: 10px;
+    background: rgba(7,9,13,0.94); border: 1px solid var(--ring); font-size: 12.5px; min-width: 180px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.45); }
+  .hover-tip .t { color: var(--ink-2); margin-bottom: 5px; }
+  .hover-tip .r { display: flex; justify-content: space-between; gap: 14px; font-variant-numeric: tabular-nums; }
+
+  /* ML */
+  .ml { display: grid; grid-template-columns: 220px 1fr; gap: 16px; align-items: center; }
+  .ml svg { width: 220px; height: 140px; }
+  .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .insight { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(152,135,239,0.08);
+    border: 1px solid rgba(152,135,239,0.28); color: #d6cff9; font-size: 13px; line-height: 1.5; }
+
+  /* feed */
+  .feed { list-style: none; margin: 10px 0 0; padding: 0; max-height: 290px; overflow: auto; }
+  .feed li { display: grid; grid-template-columns: 30px 1fr auto; gap: 10px; align-items: start; padding: 10px 4px;
+    border-bottom: 1px solid var(--ring); font-size: 13px; }
+  .feed .ic { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; font-size: 13px; }
+  .feed .when { color: var(--ink-3); font-variant-numeric: tabular-nums; font-size: 12px; }
+  .feed .d { color: var(--ink-2); font-size: 12px; margin-top: 2px; }
+  .empty { color: var(--ink-3); font-size: 13px; padding: 14px 4px; }
+
+  /* table */
+  details { margin-top: 16px; }
+  summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 7px 8px; text-align: right; border-bottom: 1px solid var(--ring); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--ink-2); font-weight: 650; position: sticky; top: 0; background: var(--surface); }
+  .table-wrap { max-height: 320px; overflow: auto; }
+  footer { margin-top: 18px; color: var(--ink-3); font-size: 12px; display: flex; justify-content: space-between; }
+
+  @media (max-width: 980px) {
+    .grid-hero, .grid-charts, .grid-bottom { grid-template-columns: 1fr; }
+    .scene-stats { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+      <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#338ced"/><stop offset="1" stop-color="#00a888"/></linearGradient></defs>
+      <rect x="3" y="3" width="42" height="42" rx="12" fill="url(#lg)" opacity="0.18"/>
+      <circle cx="16" cy="30" r="6" fill="none" stroke="#338ced" stroke-width="2.5"/>
+      <path d="M22 27 C 28 18, 32 16, 36 17" fill="none" stroke="#eef1f5" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 4"/>
+      <circle cx="35" cy="17" r="5" fill="#00a888"/>
+    </svg>
+    <div>
+      <div class="title">EdgeActors Mission Control</div>
+      <div class="subtitle">Raspberry Pi 4 edge node → cloud node · live telemetry from ThingSpeak</div>
+    </div>
+    <div class="spacer"></div>
+    <div class="clock" id="clock"></div>
+    <div class="pill" id="status"><span class="dot"></span><span id="statusText">Connecting…</span></div>
+  </header>
+
+  <div class="banner" id="banner"></div>
+
+  <section class="grid-hero">
+    <div class="card scene">
+      <div class="label">Live topology</div>
+      <div class="toast" id="toast">Actor migrated to the cloud</div>
+      <svg id="scene" viewBox="0 0 860 330" role="img" aria-label="Edge to cloud topology">
+        <defs>
+          <radialGradient id="piGlow"><stop offset="0" stop-color="#338ced" stop-opacity="0.35"/><stop offset="1" stop-color="#338ced" stop-opacity="0"/></radialGradient>
+          <radialGradient id="cloudGlow"><stop offset="0" stop-color="#00a888" stop-opacity="0.30"/><stop offset="1" stop-color="#00a888" stop-opacity="0"/></radialGradient>
+          <linearGradient id="linkGrad" x1="0" x2="1"><stop offset="0" stop-color="#338ced"/><stop offset="1" stop-color="#00a888"/></linearGradient>
+          <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter>
+        </defs>
+        <!-- link -->
+        <path id="link" d="M 268 165 C 400 60, 470 60, 600 165" fill="none" stroke="url(#linkGrad)" stroke-width="2" opacity="0.55"/>
+        <path d="M 268 165 C 400 60, 470 60, 600 165" fill="none" stroke="url(#linkGrad)" stroke-width="8" opacity="0.10"/>
+        <g id="packets"></g>
+        <text x="434" y="78" text-anchor="middle" fill="#93a0b2" font-size="12" id="linkLabel">TCP · port 9100</text>
+
+        <!-- Pi node -->
+        <circle cx="168" cy="165" r="150" fill="url(#piGlow)" id="piHalo"/>
+        <circle cx="168" cy="165" r="104" fill="none" stroke="#232a35" stroke-width="10"/>
+        <circle cx="168" cy="165" r="104" fill="none" stroke="#338ced" stroke-width="10" stroke-linecap="round"
+                transform="rotate(-90 168 165)" class="arc" id="piCpuArc" stroke-dasharray="653.5" stroke-dashoffset="653.5"/>
+        <rect x="113" y="110" width="110" height="110" rx="20" fill="#161b24" stroke="rgba(255,255,255,0.12)"/>
+        <g opacity="0.55" stroke="#5d6878" stroke-width="2">
+          <line x1="128" y1="104" x2="128" y2="110"/><line x1="148" y1="104" x2="148" y2="110"/><line x1="168" y1="104" x2="168" y2="110"/><line x1="188" y1="104" x2="188" y2="110"/><line x1="208" y1="104" x2="208" y2="110"/>
+          <line x1="128" y1="220" x2="128" y2="226"/><line x1="148" y1="220" x2="148" y2="226"/><line x1="168" y1="220" x2="168" y2="226"/><line x1="188" y1="220" x2="188" y2="226"/><line x1="208" y1="220" x2="208" y2="226"/>
+        </g>
+        <g id="piOrbs"></g>
+        <text x="168" y="155" text-anchor="middle" fill="#eef1f5" font-size="15" font-weight="700">Raspberry Pi</text>
+        <text x="168" y="175" text-anchor="middle" fill="#93a0b2" font-size="12" id="piSub">edge · 4 cores</text>
+        <text x="168" y="198" text-anchor="middle" fill="#eef1f5" font-size="13" font-weight="650" id="piCpuText">CPU –</text>
+        <!-- queue -->
+        <text x="58" y="300" fill="#93a0b2" font-size="11.5" font-weight="650" letter-spacing="1">QUEUE</text>
+        <rect x="108" y="290" width="200" height="12" rx="6" fill="#232a35"/>
+        <rect x="108" y="290" width="0" height="12" rx="6" fill="#e76624" id="queueFill" class="arc"/>
+        <text x="316" y="300" fill="#eef1f5" font-size="12" font-weight="650" id="queueText">0</text>
+
+        <!-- Cloud node -->
+        <circle cx="700" cy="165" r="140" fill="url(#cloudGlow)"/>
+        <path d="M 640 196 h 128 a 34 34 0 0 0 -6 -67 a 48 48 0 0 0 -90 -12 a 38 38 0 0 0 -32 79 z"
+              fill="#161b24" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
+        <text x="702" y="160" text-anchor="middle" fill="#eef1f5" font-size="15" font-weight="700">Cloud</text>
+        <text x="702" y="179" text-anchor="middle" fill="#93a0b2" font-size="12">MacBook node</text>
+        <g id="cloudOrbs"></g>
+        <text x="702" y="250" text-anchor="middle" fill="#93a0b2" font-size="12" id="cloudText">received 0 actors</text>
+        <g id="flyers"></g>
+      </svg>
+      <div class="scene-stats">
+        <div class="mini"><div class="label"><span class="swatch" style="background:var(--rate)"></span>Messages / s</div><div class="v" id="sRate">–</div><div class="n">processed on the Pi</div></div>
+        <div class="mini"><div class="label">Actors on Pi</div><div class="v" id="sActors">–</div><div class="n" id="sActorsNote">running at the edge</div></div>
+        <div class="mini"><div class="label">Migrations</div><div class="v" id="sMig">–</div><div class="n" id="sMigNote">in this window</div></div>
+        <div class="mini"><div class="label"><span class="swatch" style="background:var(--mail)"></span>Peak queue</div><div class="v" id="sQueue">–</div><div class="n" id="sQueueNote">window peak –</div></div>
+      </div>
+    </div>
+
+    <div class="gauges">
+      <div class="gauge">
+        <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="48" fill="none" stroke="#232a35" stroke-width="11"/>
+          <circle cx="60" cy="60" r="48" fill="none" stroke="var(--cpu)" stroke-width="11" stroke-linecap="round" class="arc"
+                  id="gCpu" transform="rotate(-90 60 60)" stroke-dasharray="301.6" stroke-dashoffset="301.6"/></svg>
+        <div><div class="label">Peak CPU load</div><div class="big" id="vCpu">–</div><div class="sub" id="nCpu">last 15 s</div></div>
+      </div>
+      <div class="gauge">
+        <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="48" fill="none" stroke="#232a35" stroke-width="11"/>
+          <circle cx="60" cy="60" r="48" fill="none" stroke="var(--temp)" stroke-width="11" stroke-linecap="round" class="arc"
+                  id="gTemp" transform="rotate(-90 60 60)" stroke-dasharray="301.6" stroke-dashoffset="301.6"/></svg>
+        <div><div class="label">CPU temperature</div><div class="big" id="vTemp">–</div><div id="bHealth"></div></div>
+      </div>
+      <div class="gauge">
+        <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="48" fill="none" stroke="#232a35" stroke-width="11"/>
+          <circle cx="60" cy="60" r="48" fill="none" stroke="#93a0b2" stroke-width="11" stroke-linecap="round" class="arc"
+                  id="gMem" transform="rotate(-90 60 60)" stroke-dasharray="301.6" stroke-dashoffset="301.6"/></svg>
+        <div><div class="label">Memory used</div><div class="big" id="vMem">–</div><div class="sub">of the Pi's RAM</div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="grid-charts" id="charts"></section>
+
+  <section class="grid-bottom">
+    <div class="card">
+      <div class="label">ML analysis · MATLAB decision tree in ThingSpeak</div>
+      <div class="ml" style="margin-top:8px">
+        <svg viewBox="0 0 220 140" aria-label="Predicted migration risk">
+          <path d="M 25 120 A 85 85 0 0 1 195 120" fill="none" stroke="#232a35" stroke-width="16" stroke-linecap="round"/>
+          <path d="M 25 120 A 85 85 0 0 1 195 120" fill="none" stroke="var(--good)" stroke-width="16" stroke-linecap="round"
+                class="arc" id="gRisk" stroke-dasharray="267" stroke-dashoffset="267"/>
+          <text x="110" y="108" text-anchor="middle" fill="#eef1f5" font-size="34" font-weight="750" id="vRisk">–</text>
+          <text x="110" y="132" text-anchor="middle" fill="#93a0b2" font-size="12">migration risk, next minute</text>
+        </svg>
+        <div>
+          <div id="bRisk"></div>
+          <div class="kv" style="margin-top:10px">
+            <div class="mini"><div class="label">Test accuracy</div><div class="v" id="vAcc" style="font-size:22px">–</div><div class="n">held-out last 30%</div></div>
+            <div class="mini"><div class="label">Trained on</div><div class="v" id="vSamples" style="font-size:22px">–</div><div class="n" id="vRun">readings</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="insight" id="insight">Overloads build in about 3 seconds, faster than 15 second cloud telemetry can warn.
+        The Pi's adaptive rule makes the fast decision on the device; the cloud model analyses the trend.</div>
+    </div>
+    <div class="card">
+      <div class="label">Event feed</div>
+      <ul class="feed" id="feed"><li class="empty">Waiting for data…</li></ul>
+    </div>
+  </section>
+
+  <details class="card">
+    <summary>All readings (table view)</summary>
+    <div class="table-wrap"><table id="table"></table></div>
+  </details>
+
+  <footer><span id="source">–</span><span>Refreshes every 15 s · times in <span id="tzName"></span></span></footer>
+</div>
+<div class="hover-tip" id="tip"></div>
+
+<script>
+const CFG = Object.assign({ piChannel: 3629874, piKey: "", predChannel: 0, predKey: "", minutes: 60,
+  tz: Intl.DateTimeFormat().resolvedOptions().timeZone, mock: false }, window.EA_CONFIG || {});
+const API = "https://api.thingspeak.com";
+const PI_FIELDS = { field1: "temp", field2: "cpu", field3: "mem", field4: "health", field5: "mailbox",
+  field6: "actors", field7: "migrations", field8: "rate" };
+const PRED_FIELDS = { field1: "risk", field2: "predicted", field3: "accuracy", field4: "samples" };
+const LIVE_SECONDS = 45, REFRESH_MS = 15000;
+const $ = id => document.getElementById(id);
+const fmtTime = (d, sec = true) => d.toLocaleTimeString([], { timeZone: CFG.tz, hour: "numeric", minute: "2-digit", second: sec ? "2-digit" : undefined });
+const num = (v, d = 0) => v == null || !isFinite(v) ? "–" : v.toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+const lastValid = (rows, k) => { for (let i = rows.length - 1; i >= 0; i--) if (rows[i][k] != null) return rows[i][k]; return null; };
+let state = { pi: [], pred: [], seenMigrations: null, lastFetchOk: null };
+
+// ------------------------------------------------------------- data
+function parse(feeds, map) {
+  return (feeds || []).map(f => {
+    const row = { t: new Date(f.created_at) };
+    for (const [k, name] of Object.entries(map)) {
+      const v = f[k] == null ? NaN : parseFloat(f[k]);
+      row[name] = isFinite(v) ? v : null;
+    }
+    return row;
+  }).sort((a, b) => a.t - b.t);
+}
+async function fetchFeeds(channel, key, query, map) {
+  const url = `${API}/channels/${channel}/feeds.json?${query}${key ? "&api_key=" + encodeURIComponent(key) : ""}`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const body = await res.json();
+  if (body === -1) throw new Error("channel is private: add its Read API Key");
+  return parse(body.feeds, map);
+}
+function migrationEvents(rows) {
+  const out = []; let prev = null;
+  for (const r of rows) {
+    if (r.migrations == null) continue;
+    if (prev != null && r.migrations > prev) out.push({ t: r.t, moved: r.migrations - prev, row: r });
+    prev = r.migrations;
+  }
+  return out;
+}
+
+// simulated data, only used when mock is on, and always labelled on screen
+function mockData() {
+  const now = Date.now(), rows = [], step = 15000, n = CFG.minutes * 4;
+  let mig = 0, actors = 1, temp = 42;
+  for (let i = n; i >= 0; i--) {
+    const t = new Date(now - i * step), k = n - i;
+    const burst = k % 28 >= 20 && k % 28 <= 21;
+    const migrate = k % 28 === 21;
+    if (migrate) { mig++; actors = 0; } else if (k % 28 === 4) actors = 1;
+    temp += (burst ? 0.9 : -0.25) + (Math.random() - 0.5) * 0.3; temp = Math.max(39, Math.min(58, temp));
+    rows.push({ t, temp, cpu: burst ? 70 + Math.random() * 25 : 4 + Math.random() * 10, mem: 7.4 + Math.random() * 0.4,
+      health: temp >= 60 ? 1 : 0, mailbox: burst ? 600 + Math.random() * 2400 : Math.random() * 20,
+      actors, migrations: mig, rate: burst ? 900 + Math.random() * 300 : Math.random() * 30 });
+  }
+  const pred = [];
+  for (let i = 12; i >= 0; i--) pred.push({ t: new Date(now - i * 300000), risk: 5 + Math.random() * 60, predicted: 0, accuracy: 71, samples: 330 });
+  return { rows, pred };
+}
+
+// ------------------------------------------------------------- scene
+const LINK = () => $("link");
+function setArc(el, frac, len) { el.style.strokeDashoffset = (len * (1 - Math.max(0, Math.min(1, frac)))).toFixed(1); }
+function orbs(group, count, cx, cy, color, max = 10) {
+  const shown = Math.min(count, max);
+  let html = "";
+  for (let i = 0; i < shown; i++) {
+    const r = 74 + (i % 2) * 10, dur = 7 + (i % 3) * 2.5, start = (360 / Math.max(shown, 1)) * i;
+    html += `<g transform="rotate(${start} ${cx} ${cy})"><g><animateTransform attributeName="transform" type="rotate"
+      from="0 ${cx} ${cy}" to="360 ${cx} ${cy}" dur="${dur}s" repeatCount="indefinite"/>
+      <circle cx="${cx + r}" cy="${cy}" r="7" fill="${color}" stroke="#07090d" stroke-width="2"/></g></g>`;
+  }
+  group.innerHTML = html;
+}
+function cloudOrbs(count) {
+  const shown = Math.min(count, 12); let html = "";
+  for (let i = 0; i < shown; i++) {
+    const x = 650 + (i % 6) * 21, y = 212 + Math.floor(i / 6) * 18;
+    html += `<circle cx="${x}" cy="${y}" r="6.5" fill="var(--rate)" stroke="#07090d" stroke-width="2" opacity="0.95"/>`;
+  }
+  $("cloudOrbs").innerHTML = html;
+  $("cloudText").textContent = count > shown ? `received ${count} actors (showing ${shown})` : `received ${count} actor${count === 1 ? "" : "s"}`;
+}
+function packets(rate) {
+  const g = $("packets");
+  if (!rate || rate < 1) { g.innerHTML = ""; return; }
+  const dur = Math.max(0.9, Math.min(4.5, 1800 / rate)).toFixed(2), count = rate > 500 ? 6 : rate > 100 ? 4 : 2;
+  let html = "";
+  for (let i = 0; i < count; i++) {
+    html += `<circle r="3.5" fill="#eef1f5" opacity="0.85"><animateMotion dur="${dur}s" begin="${(dur / count * i).toFixed(2)}s"
+      repeatCount="indefinite"><mpath href="#link"/></animateMotion></circle>`;
+  }
+  g.innerHTML = html;
+}
+function flyMigration(moved) {
+  const g = $("flyers");
+  for (let i = 0; i < Math.min(moved, 4); i++) {
+    const c = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    c.innerHTML = `<circle r="16" fill="#338ced" opacity="0.25" filter="url(#soft)"/><circle r="9" fill="#338ced" stroke="#eef1f5" stroke-width="2"/>
+      <animateMotion dur="1.8s" begin="${(i * 0.35).toFixed(2)}s" fill="freeze" keyPoints="0;1" keyTimes="0;1" calcMode="spline"
+      keySplines="0.4 0 0.2 1"><mpath href="#link"/></animateMotion>`;
+    g.appendChild(c);
+    setTimeout(() => c.remove(), 2600 + i * 350);
+  }
+  const toast = $("toast");
+  toast.textContent = `${moved} actor${moved > 1 ? "s" : ""} migrated to the cloud`;
+  toast.classList.add("show");
+  setTimeout(() => toast.classList.remove("show"), 3200);
+}
+
+// ------------------------------------------------------------- charts
+const CHARTS = [
+  { key: "cpu", title: "Peak CPU load", unit: "%", color: "var(--cpu)", hex: "#338ced", max: 100, d: 0 },
+  { key: "mailbox", title: "Peak queue depth", unit: "msgs", color: "var(--mail)", hex: "#e76624", d: 0 },
+  { key: "rate", title: "Messages processed / s", unit: "/s", color: "var(--rate)", hex: "#00a888", d: 0 },
+  { key: "temp", title: "CPU temperature", unit: "°C", color: "var(--temp)", hex: "#9887ef", d: 1, floor: 30 },
+];
+let hoverIndex = null;
+function buildCharts() {
+  $("charts").innerHTML = CHARTS.map(c => `<div class="card chart"><div class="chart-head">
+    <div class="chart-title"><span class="swatch" style="background:${c.color}"></span>${c.title}</div>
+    <div class="chart-now" id="now-${c.key}">–</div></div><svg id="ch-${c.key}" viewBox="0 0 600 190" preserveAspectRatio="none"></svg></div>`).join("");
+  for (const c of CHARTS) {
+    const svg = $("ch-" + c.key);
+    svg.addEventListener("mousemove", e => {
+      const rows = state.pi; if (!rows.length) return;
+      const box = svg.getBoundingClientRect(), x = (e.clientX - box.left) / box.width * 600;
+      const t0 = rows[0].t.getTime(), t1 = rows[rows.length - 1].t.getTime();
+      const target = t0 + (x - 46) / (600 - 56) * (t1 - t0);
+      let best = 0; for (let i = 1; i < rows.length; i++) if (Math.abs(rows[i].t - target) < Math.abs(rows[best].t - target)) best = i;
+      hoverIndex = best; drawCharts(); showTip(e, rows[best]);
+    });
+    svg.addEventListener("mouseleave", () => { hoverIndex = null; drawCharts(); $("tip").style.display = "none"; });
+  }
+}
+function showTip(e, r) {
+  const tip = $("tip");
+  tip.innerHTML = `<div class="t">${r.t.toLocaleString([], { timeZone: CFG.tz, month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" })}</div>` +
+    CHARTS.map(c => `<div class="r"><span><span class="swatch" style="background:${c.color}"></span>${c.title}</span><b>${num(r[c.key], c.d)} ${c.unit}</b></div>`).join("") +
+    `<div class="r"><span>Actors on the Pi</span><b>${num(r.actors)}</b></div>`;
+  tip.style.display = "block";
+  const x = Math.min(e.clientX + 16, window.innerWidth - 260);
+  tip.style.left = x + "px"; tip.style.top = (e.clientY + 14) + "px";
+}
+function drawCharts() {
+  const rows = state.pi, events = migrationEvents(rows);
+  const W = 600, H = 190, L = 46, R = 10, T = 10, B = 24;
+  for (const c of CHARTS) {
+    const svg = $("ch-" + c.key);
+    const pts = rows.filter(r => r[c.key] != null);
+    $("now-" + c.key).innerHTML = pts.length ? `${num(pts[pts.length - 1][c.key], c.d)}<small>${c.unit}</small>` : "–";
+    if (pts.length < 2) { svg.innerHTML = `<text x="300" y="100" text-anchor="middle" fill="#5d6878" font-size="13">${c.key === "temp" ? "No temperature on this machine" : "Waiting for readings"}</text>`; continue; }
+    const t0 = rows[0].t.getTime(), t1 = rows[rows.length - 1].t.getTime() || t0 + 1;
+    const vals = pts.map(p => p[c.key]);
+    let lo = c.floor != null ? Math.min(c.floor, Math.min(...vals)) : 0;
+    let hi = c.max != null ? c.max : Math.max(...vals) * 1.15 || 1;
+    if (c.key === "temp") { lo = Math.floor(Math.min(...vals) - 2); hi = Math.ceil(Math.max(...vals) + 2); }
+    const X = t => L + (t - t0) / (t1 - t0 || 1) * (W - L - R), Y = v => T + (1 - (v - lo) / (hi - lo || 1)) * (H - T - B);
+    const line = pts.map((p, i) => `${i ? "L" : "M"}${X(p.t).toFixed(1)},${Y(p[c.key]).toFixed(1)}`).join(" ");
+    const area = `${line} L${X(pts[pts.length - 1].t).toFixed(1)},${H - B} L${X(pts[0].t).toFixed(1)},${H - B} Z`;
+    const ticks = [lo, (lo + hi) / 2, hi];
+    const xt = [0, 0.5, 1].map(f => new Date(t0 + f * (t1 - t0)));
+    let s = `<defs><linearGradient id="ga-${c.key}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c.hex}" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="${c.hex}" stop-opacity="0"/></linearGradient></defs><g class="axis">`;
+    for (const v of ticks) s += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="#232a35" stroke-width="1"/>
+      <text x="${L - 8}" y="${Y(v) + 4}" text-anchor="end">${num(v, c.key === "temp" ? 0 : 0)}</text>`;
+    xt.forEach((d, i) => s += `<text x="${X(d.getTime())}" y="${H - 6}" text-anchor="${["start", "middle", "end"][i]}">${fmtTime(d, false)}</text>`);
+    s += `</g>`;
+    for (const ev of events) {
+      const x = X(ev.t.getTime());
+      s += `<rect x="${x - 7}" y="${T}" width="14" height="${H - T - B}" fill="#eef1f5" opacity="0.05"/>
+        <line x1="${x}" x2="${x}" y1="${T}" y2="${H - B}" stroke="#eef1f5" stroke-width="1" stroke-dasharray="3 3" opacity="0.6"/>`;
+    }
+    s += `<path d="${area}" fill="url(#ga-${c.key})"/><path d="${line}" fill="none" stroke="${c.hex}" stroke-width="2" stroke-linejoin="round"/>`;
+    const last = pts[pts.length - 1];
+    s += `<circle cx="${X(last.t)}" cy="${Y(last[c.key])}" r="5" fill="${c.hex}" stroke="#11151c" stroke-width="2"/>`;
+    if (hoverIndex != null && rows[hoverIndex]) {
+      const hr = rows[hoverIndex], hx = X(hr.t.getTime());
+      s += `<line x1="${hx}" x2="${hx}" y1="${T}" y2="${H - B}" stroke="#93a0b2" stroke-width="1"/>`;
+      if (hr[c.key] != null) s += `<circle cx="${hx}" cy="${Y(hr[c.key])}" r="5" fill="${c.hex}" stroke="#eef1f5" stroke-width="2"/>`;
+    }
+    if (events.length && c.key === "cpu") {
+      const ev = events[events.length - 1];
+      s += `<text x="${Math.min(X(ev.t.getTime()) + 6, W - 70)}" y="${T + 12}" fill="#eef1f5" font-size="11" font-weight="650">migration</text>`;
+    }
+    svg.innerHTML = s;
+  }
+}
+
+// ------------------------------------------------------------- render
+const HEALTH = { 0: ["OK", "var(--good)", "●"], 1: ["Warm", "var(--warning)", "▲"], 2: ["Hot", "var(--critical)", "■"] };
+function badge(text, color, icon) {
+  return `<span class="badge" style="color:${color}; border-color:${color}55; background:${color}14">${icon} ${text}</span>`;
+}
+function render() {
+  const rows = state.pi, events = migrationEvents(rows);
+  const last = rows[rows.length - 1];
+  const age = last ? (Date.now() - last.t) / 1000 : null, live = age != null && age <= LIVE_SECONDS;
+  $("status").className = "pill " + (live ? "live" : "stale");
+  $("statusText").textContent = !last ? "No readings yet" : live ? `LIVE · ${Math.round(age)} s ago` : `STALE · last ${fmtTime(last.t)}`;
+  $("source").textContent = `ThingSpeak channel ${CFG.piChannel}${CFG.predChannel ? " · predictions " + CFG.predChannel : ""} · ${rows.length} readings in the last ${CFG.minutes} min`;
+  if (!last) { $("feed").innerHTML = `<li class="empty">No readings in the last ${CFG.minutes} minutes. Start the Pi node with --thingspeak.</li>`; return; }
+
+  const cpu = lastValid(rows, "cpu"), temp = lastValid(rows, "temp"), mem = lastValid(rows, "mem");
+  const mailbox = lastValid(rows, "mailbox") || 0, rate = lastValid(rows, "rate") || 0, actors = lastValid(rows, "actors") || 0;
+  const peakQueue = Math.max(0, ...rows.map(r => r.mailbox || 0)), moved = events.reduce((a, e) => a + e.moved, 0);
+
+  // gauges
+  setArc($("gCpu"), (cpu || 0) / 100, 301.6); $("vCpu").textContent = cpu == null ? "–" : num(cpu) + "%";
+  $("nCpu").textContent = `window peak ${num(Math.max(...rows.map(r => r.cpu || 0)))}%`;
+  setArc($("gTemp"), temp == null ? 0 : (temp - 30) / 55, 301.6); $("vTemp").textContent = temp == null ? "–" : num(temp, 1) + "°C";
+  const h = HEALTH[lastValid(rows, "health")] || ["Unknown", "var(--ink-3)", "○"];
+  $("bHealth").innerHTML = badge(h[0], h[1], h[2]);
+  $("gTemp").style.stroke = h[0] === "Hot" ? "var(--critical)" : h[0] === "Warm" ? "var(--warning)" : "var(--temp)";
+  setArc($("gMem"), (mem || 0) / 100, 301.6); $("vMem").textContent = mem == null ? "–" : num(mem, 1) + "%";
+
+  // scene
+  setArc($("piCpuArc"), (cpu || 0) / 100, 653.5);
+  $("piCpuArc").style.stroke = cpu >= 80 ? "var(--critical)" : cpu >= 50 ? "var(--warning)" : "var(--cpu)";
+  $("piHalo").style.opacity = 0.5 + Math.min(1, (cpu || 0) / 100) * 0.5;
+  $("piCpuText").textContent = `CPU ${num(cpu)}%`;
+  $("piSub").textContent = temp == null ? "edge node" : `edge · ${num(temp, 1)}°C`;
+  orbs($("piOrbs"), actors, 168, 165, "var(--cpu)");
+  cloudOrbs(moved);
+  packets(rate);
+  const qMax = Math.max(500, peakQueue);
+  $("queueFill").setAttribute("width", (200 * Math.min(1, mailbox / qMax)).toFixed(1));
+  $("queueText").textContent = num(mailbox);
+  $("sRate").innerHTML = num(rate); $("sActors").textContent = num(actors);
+  $("sActorsNote").textContent = actors === 0 ? "everything moved to the cloud" : "running at the edge";
+  $("sMig").textContent = num(moved);
+  $("sMigNote").textContent = `in ${CFG.minutes} min · node total ${num(lastValid(rows, "migrations"))}`;
+  $("sQueue").innerHTML = num(mailbox) + '<span class="u">msgs</span>';
+  $("sQueueNote").textContent = `window peak ${num(peakQueue)}`;
+
+  // a new migration since the last refresh flies across the link
+  const total = lastValid(rows, "migrations");
+  if (state.seenMigrations != null && total != null && total > state.seenMigrations) flyMigration(total - state.seenMigrations);
+  if (total != null) state.seenMigrations = total;
+
+  drawCharts();
+  renderML();
+  renderFeed(events);
+  renderTable();
+}
+function renderML() {
+  const p = state.pred;
+  if (!CFG.predChannel) { $("vRisk").textContent = "–"; $("bRisk").innerHTML = badge("Add the predictions channel ID", "var(--ink-3)", "○"); return; }
+  if (!p.length) { $("bRisk").innerHTML = badge("No predictions yet · runs every 5 min", "var(--ink-3)", "○"); return; }
+  const last = p[p.length - 1], risk = last.risk;
+  const band = risk >= 70 ? ["High", "var(--critical)", "■"] : risk >= 40 ? ["Elevated", "var(--warning)", "▲"] : ["Low", "var(--good)", "●"];
+  setArc($("gRisk"), (risk || 0) / 100, 267); $("gRisk").style.stroke = band[1];
+  $("vRisk").textContent = risk == null ? "–" : num(risk) + "%";
+  $("bRisk").innerHTML = badge(`${band[0]} risk`, band[1], band[2]);
+  $("vAcc").textContent = last.accuracy == null ? "–" : num(last.accuracy, 1) + "%";
+  $("vSamples").textContent = num(last.samples);
+  $("vRun").textContent = `readings · run ${fmtTime(last.t, false)}`;
+}
+function renderFeed(events) {
+  const items = [];
+  for (const e of events) items.push({ t: e.t, ic: "⇢", color: "var(--cpu)", title: `${e.moved} actor${e.moved > 1 ? "s" : ""} migrated to the cloud`,
+    d: `peak queue ${num(e.row.mailbox)} · CPU ${num(e.row.cpu)}% · ${num(e.row.rate)} msgs/s` });
+  let prevH = null;
+  for (const r of state.pi) {
+    if (r.health == null) continue;
+    if (prevH != null && r.health !== prevH) { const h = HEALTH[r.health] || ["Unknown", "var(--ink-3)", "○"];
+      items.push({ t: r.t, ic: h[2], color: h[1], title: `Temperature health: ${h[0]}`, d: `${num(r.temp, 1)}°C` }); }
+    prevH = r.health;
+  }
+  for (const p of state.pred) if (p.risk >= 70) items.push({ t: p.t, ic: "■", color: "var(--critical)", title: `Model flagged high risk (${num(p.risk)}%)`, d: "decision tree, next-minute horizon" });
+  items.sort((a, b) => b.t - a.t);
+  $("feed").innerHTML = items.length ? items.slice(0, 40).map(i => `<li><span class="ic" style="background:${i.color}22; color:${i.color}">${i.ic}</span>
+    <div><div>${i.title}</div><div class="d">${i.d}</div></div><span class="when">${fmtTime(i.t)}</span></li>`).join("")
+    : `<li class="empty">No events in the last ${CFG.minutes} minutes. Stream to a worker to see a migration.</li>`;
+}
+function renderTable() {
+  const head = "<tr><th>Time</th><th>Temp °C</th><th>Peak CPU %</th><th>Mem %</th><th>Peak queue</th><th>Msgs/s</th><th>Actors</th><th>Migrations</th></tr>";
+  $("table").innerHTML = head + state.pi.slice().reverse().map(r => `<tr><td>${fmtTime(r.t)}</td><td>${num(r.temp, 1)}</td><td>${num(r.cpu)}</td>
+    <td>${num(r.mem, 1)}</td><td>${num(r.mailbox)}</td><td>${num(r.rate)}</td><td>${num(r.actors)}</td><td>${num(r.migrations)}</td></tr>`).join("");
+}
+
+// ------------------------------------------------------------- loop
+async function refresh() {
+  if (CFG.mock) {
+    const m = mockData(); state.pi = m.rows; state.pred = CFG.predChannel ? m.pred : [];
+    const b = $("banner"); b.style.display = "block"; b.textContent = "SIMULATED DATA: preview mode, not readings from the Pi.";
+    render(); return;
+  }
+  try {
+    const [pi, pred] = await Promise.all([
+      fetchFeeds(CFG.piChannel, CFG.piKey, `minutes=${CFG.minutes}`, PI_FIELDS),
+      CFG.predChannel ? fetchFeeds(CFG.predChannel, CFG.predKey, "results=60", PRED_FIELDS).catch(() => state.pred) : Promise.resolve([]),
+    ]);
+    state.pi = pi; state.pred = pred; $("banner").style.display = "none";
+  } catch (e) {
+    const b = $("banner"); b.style.display = "block"; b.textContent = `Could not reach ThingSpeak (${e.message}). Showing the last data received; retrying every 15 s.`;
+  }
+  render();
+}
+$("tzName").textContent = CFG.tz;
+setInterval(() => { $("clock").textContent = new Date().toLocaleTimeString([], { timeZone: CFG.tz }); }, 1000);
+buildCharts();
+refresh();
+setInterval(refresh, REFRESH_MS);
+</script>
+</body>
+</html>

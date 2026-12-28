@@ -200,6 +200,17 @@ java -cp target/edge-actors-0.1.0.jar com.northeastern.cs5010.migration.NodeMain
 
 The node checks CPU load and mailbox depth every 250 ms and uploads the highest values, so a queue that fills and migrates between two uploads still shows up. Add `--thingspeak-every 30` to upload less often; 15 seconds is the free plan's minimum. Readings a machine cannot report, such as the CPU temperature on a Mac, are left out of the upload.
 
+### Live dashboard
+
+`dashboard/` is a live "mission control" page for the Pi, served by Streamlit. It reads the ThingSpeak channels straight from the browser every 15 seconds and shows an animated edge to cloud topology (actors orbiting the Pi, packets on the link, a migrating actor flying to the cloud), gauges for CPU load, temperature and memory, one time panel per measure with every migration marked and a shared hover, the ML analysis results, an event feed and the raw readings.
+
+```bash
+python3 -m pip install -r dashboard/requirements.txt
+cd dashboard && python3 -m streamlit run app.py
+```
+
+Set the channel IDs in the sidebar. Read keys are only needed for private channels; put them in `dashboard/.streamlit/secrets.toml` (ignored by git) as `THINGSPEAK_READ_KEY_PI` and `THINGSPEAK_READ_KEY_PREDICTIONS`, and the predictions channel ID as `THINGSPEAK_PREDICTIONS_CHANNEL`. "Preview with simulated data" shows the page without the Pi, clearly labelled as simulated.
+
 ### Benchmarks and failure injection
 
 ```bash
